@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""PreToolUse hook for the Bash tool: notice heavy jobs that bypass the slot queue.
+
+Claude Code sends the hook input as JSON on stdin; this script reads `tool_input.command`. When a
+simple command in it runs a heavy job (a test runner, a typecheck or build, `git push`, `git
+commit` with hooks, ...) that is not already inside `slot run ... --`, it acts per SLOT_GUARD:
+
+  warn (default)  add context for the model: run it through `slot run` instead. The tool call
+                  itself goes ahead and the user's permission prompts are unchanged.
+  deny            block the tool call with the same text as the reason.
+  off             do nothing.
+
+The classification is slot's own (command_kind() in bin/slot, loaded as a module from the path
+given as the first argument), so the guard and the queue never disagree about what is heavy.
+Every warn or deny is logged as one JSON line in <slot state dir>/guard.jsonl.
+
+This hook must never break a session: any error means exit 0 with no output.
+
+Usage (hooks/hooks.json): guard <path to bin/slot>   (stdin: the hook input JSON)
+"""
+import json
+import os
+import re
+import shlex
+import sys
+import time
+
+# A redirection operator on its own (`>`, `2>`, `>>`, `<`, `&>`) takes the next token as its target;
+# `2>&1` lexes as `2>`, `&`, `1` (fd duplication). A token like `>out` or `2>/dev/null` carries its target.
+REDIR_OP = re.compile(r'^\d*(?:>>?|<|>\|)$')
+REDIR_WITH_TARGET = re.compile(r'^\d*(?:>>?|<)\S+$')
+SEPARATORS = {'&&', '||', ';', '|', '&', '|&', ';;', '\n', '(', ')', '{', '}'}
+HEREDOC = re.compile(r'(?<!<)<<(?!<)-?\s*([\'"]?)([A-Za-z_][A-Za-z0-9_]*)\1')
+
+
+def load_slot(path):
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader('slot_for_guard', path)
+    spec = importlib.util.spec_from_loader('slot_for_guard', loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def strip_heredocs(text):
+    """Drop here-document bodies (their lines are data, not commands)."""
+    out, pending = [], []
+    for line in text.split('\n'):
+        if pending:
+            if line.strip() == pending[0]:
+                pending.pop(0)
+            continue
+        out.append(line)
+        pending.extend(m.group(2) for m in HEREDOC.finditer(line))
+    return '\n'.join(out)
+
+
+def simple_commands(text):
+    """The command line split into simple commands (token lists) at && || ; | & newlines and
+    parentheses. Quoted strings stay single tokens. Raises ValueError on unbalanced quotes."""
+    lx = shlex.shlex(strip_heredocs(text), posix=True, punctuation_chars=';&|(){}\n')
+    lx.whitespace = ' \t\r'
+    lx.whitespace_split = True
+    lx.commenters = ''
+    toks = list(lx)
+    segs, cur, i = [], [], 0
+    while i < len(toks):
+        tok = toks[i]
+        # Redirections are not part of the command: drop them, so a suggested rewrite never passes
+        # `2>` or a file name to the program as an argument.
+        if REDIR_OP.match(tok):
+            if i + 2 < len(toks) and toks[i + 1] == '&' and re.match(r'^(\d+|-)$', toks[i + 2]):
+                i += 3                                   # 2>&1, >&2, 2>&-
+            elif i + 1 < len(toks) and toks[i + 1] not in SEPARATORS:
+                i += 2                                   # 2> err.txt, < input
+            else:
+                i += 1
+            continue
+        if REDIR_WITH_TARGET.match(tok):
+            i += 1                                       # >out, 2>/dev/null
+            continue
+        if tok in SEPARATORS or (tok and set(tok) <= set(';&|\n')):
+            if cur:
+                segs.append(cur)
+            cur = []
+        else:
+            cur.append(tok)
+        i += 1
+    if cur:
+        segs.append(cur)
+    return segs
+
+
+def is_slot_run(toks, slot):
+    """True when this simple command is `slot run ...` (any path to slot, optionally after env
+    assignments, wrappers or a python interpreter)."""
+    toks = slot.strip_command_prefix(list(toks))
+    if toks and os.path.basename(toks[0]).startswith('python'):
+        toks = [t for t in toks[1:] if not t.startswith('-')]
+    return len(toks) >= 2 and os.path.basename(toks[0]) == 'slot' and toks[1] == 'run'
+
+
+def find_heavy(command, slot):
+    """[(kind, simple command text)] for the heavy simple commands outside `slot run`."""
+    hits = []
+    for toks in simple_commands(command):
+        if is_slot_run(toks, slot):
+            continue
+        kind = slot.command_kind(' '.join(toks))
+        if kind:
+            hits.append((kind, ' '.join(shlex.quote(t) for t in toks)))
+    return hits
+
+
+def message(hits, command):
+    kinds = ', '.join(sorted(set(k for k, _ in hits)))
+    single = len(hits) == 1 and len(simple_commands(command)) == 1
+    target = command.strip() if single else hits[0][1]
+    weight = ' --weight light' if all(k == 'git commit' for k, _ in hits) else ''
+    lines = [
+        'slot: this command runs a heavy job (%s) outside the machine-wide queue.' % kinds,
+        'Run it through slot instead, started with run_in_background (wait for the completion '
+        'notification, never a poll loop):',
+        '  slot run%s --label "<what>" --est <secs> -- %s' % (weight, target),
+    ]
+    if not single:
+        lines.append('Wrap only the heavy part (%s); keep the rest outside.'
+                     % '; '.join(h[1] for h in hits))
+    lines.append('Why: slot runs one heavy job at a time across every session on this machine, so '
+                 'parallel test runs, builds and pushes do not overload it.')
+    return '\n'.join(lines)
+
+
+def log_hit(slot, mode, data, command, kinds):
+    try:
+        st = slot.State()
+        os.makedirs(st.dir, 0o700, exist_ok=True)
+        rec = {'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'mode': mode,
+               'session_id': data.get('session_id'), 'cwd': data.get('cwd'),
+               'command': command[:300], 'kind': kinds}
+        with open(os.path.join(st.dir, 'guard.jsonl'), 'a') as f:
+            f.write(json.dumps(rec) + '\n')
+    except Exception:
+        pass
+
+
+def main(argv):
+    mode = (os.environ.get('SLOT_GUARD') or 'warn').strip().lower()
+    if mode == 'off':
+        return 0
+    if mode not in ('warn', 'deny'):
+        mode = 'warn'
+    data = json.loads(sys.stdin.read() or '{}')
+    if not isinstance(data, dict) or data.get('tool_name', 'Bash') != 'Bash':
+        return 0
+    command = (data.get('tool_input') or {}).get('command')
+    if not isinstance(command, str) or not command.strip():
+        return 0
+    path = argv[1] if len(argv) > 1 else os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'slot')
+    slot = load_slot(path)
+    hits = find_heavy(command, slot)
+    if not hits:
+        return 0
+    text = message(hits, command)
+    log_hit(slot, mode, data, command, ', '.join(sorted(set(k for k, _ in hits))))
+    if mode == 'deny':
+        out = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                      'permissionDecisionReason': text}}
+    else:
+        out = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'additionalContext': text}}
+    sys.stdout.write(json.dumps(out) + '\n')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        code = main(sys.argv)
+    except BaseException:
+        code = 0
+    try:
+        sys.stdout.flush()
+    except BaseException:
+        pass
+    os._exit(code or 0)

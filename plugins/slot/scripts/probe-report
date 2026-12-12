@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Read-only report of slot's OS probes on this machine: memory, pressure, swap, cores, load, the
+process table, keep-awake and (Linux) container usage, each with how long it took. Writes nothing.
+Usage: probe-report [/path/to/slot]   (default: this plugin's bin/slot)"""
+import importlib.machinery, importlib.util, json, os, sys, time
+
+sys.dont_write_bytecode = True
+path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'slot')
+loader = importlib.machinery.SourceFileLoader('slot_probe', path)
+spec = importlib.util.spec_from_loader('slot_probe', loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+
+
+def show(name, fn):
+    t = time.time()
+    try:
+        v = fn()
+        print('%-26s %-10s %s' % (name, '%.1fms' % ((time.time() - t) * 1000), v))
+    except Exception as e:
+        print('%-26s %-10s ERROR %s: %s' % (name, '%.1fms' % ((time.time() - t) * 1000), type(e).__name__, e))
+
+
+print('slot', path)
+print('slot on PATH', __import__('shutil').which('slot'))
+print('rules file', m.rules_path(), '(present)' if os.path.exists(m.rules_path()) else '(none)')
+print('platform', sys.platform, 'python', sys.version.split()[0], 'IS_LINUX', m.IS_LINUX)
+show('os_mem_free_pct', m.os_mem_free_pct)
+show('os_mem_pressure_raw', m.os_mem_pressure_raw)
+show('probe_mem_pressure', m.probe_mem_pressure)
+show('swap_used_mb', m.swap_used_mb)
+show('cpu_cores', m.cpu_cores)
+show('os.cpu_count', os.cpu_count)
+show('loadavg', os.getloadavg)
+show('ps_table rows', lambda: len(m.ps_table()))
+show('ps_table self', lambda: [r for r in m.ps_table() if r[0] == os.getpid()])
+show('proc_stats rows', lambda: len(m.proc_stats()))
+show('proc_stats self', lambda: m.proc_stats()[os.getpid()])
+show('process_envs self', lambda: '%d vars' % len(m.process_envs([os.getpid()]).get(os.getpid(), {})))
+show('keep_awake_cmd', lambda: m.keep_awake_cmd(sys.platform, os.getpid()))
+if m.IS_LINUX:
+    for f in ('/proc/pressure/memory',):
+        show('read ' + f, lambda: open(f).read().strip().replace('\n', ' | '))
+    show('cgroup v2 root', lambda: os.path.exists('/sys/fs/cgroup/cgroup.controllers'))
+    show('container usage', lambda: dict((os.path.basename(k) if isinstance(k, str) else k,
+                                          (round(v[0], 1), v[1])) for k, v in
+                                         m.linux_container_usage(m.proc_stats()).items()))
+
+    class St(object):
+        dir = os.path.dirname(os.path.abspath(path))
+    mt = m.JobMeter(St(), os.getpid(), 0)
+    a = mt._vm_sample(m.proc_stats())
+    time.sleep(2)
+    b = mt._vm_sample(m.proc_stats())
+    print('meter vm sample 2 s apart: cpu counter %.2f -> %.2f (%.0f%% of a core), rss %d MB'
+          % (a[0], b[0], (b[0] - a[0]) / 2 * 100, b[1] // 1024))

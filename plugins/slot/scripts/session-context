@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""SessionStart hook: tell the session how to use the slot queue.
+
+Prints the hook output JSON with a short rules block as additionalContext. When no `slot` can be
+found (neither on PATH nor in this plugin's bin/), it says so in one line instead. Any error means
+exit 0 with no output: this hook must never break a session.
+
+Usage (hooks/hooks.json): session-context [<path to bin/slot>]
+"""
+import json
+import os
+import shutil
+import sys
+
+RULES = """\
+slot (machine-wide job queue) is installed. Rules for this session:
+- Heavy jobs go through the queue: tests, typechecks, builds, pushes, and anything a git hook
+  runs (commits included). Run the REAL command, never a wrapper script:
+    slot run --label "<what>" --est <secs> -- <real command>
+- A queued job can wait longer than the Bash tool's 10-minute limit: start `slot run` with
+  run_in_background and wait for its completion notification. Never poll in a loop.
+- --weight light only for lint-class jobs and small unit tests with no containers (expected
+  under ~2 min). When unsure, leave it heavy.
+- --class batch for full suites and benchmarks, so pushes and targeted tests go first.
+- --urgent only for work that blocks a merge or a teammate.
+- Exit 124 = --max-wait expired, 70 = slot internal error. In both cases nothing ran: never
+  run the command outside the queue instead.
+- `slot status` shows holders and the queue; `slot stats` analyses past waits.
+- To stop a job, stop the PID of its slot wrapper (never kill by name or pattern).
+- Brief these same rules into every sub-agent that runs tests, commits or pushes."""
+
+
+def find_slot(argv):
+    found = shutil.which('slot')
+    if found:
+        return found
+    own = argv[1] if len(argv) > 1 else os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'slot')
+    return own if os.path.isfile(own) and os.access(own, os.X_OK) else None
+
+
+def main(argv):
+    text = RULES if find_slot(argv) else (
+        'slot (machine-wide job queue): the `slot` command was not found on PATH, so the queue '
+        'rules do not apply in this session; run `/slot:doctor` to check the plugin.')
+    sys.stdout.write(json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart',
+                                                        'additionalContext': text}}) + '\n')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv)
+        sys.stdout.flush()
+    except BaseException:
+        pass
+    os._exit(0)

@@ -1,0 +1,11 @@
+{
+  "_comment": "Example rules file used by the tests (see RULES FILE in slot --help).",
+  "uses": {"host": ["shop-web"], "containers": ["shop-api", "shop-data"]},
+  "auto_light": [
+    {"argv": ["git", "push"], "cwd": "shop-data", "kind": "data push (hook runs lint only)"}
+  ],
+  "refuse": [
+    {"argv": ["release.sh", "--force"],
+     "message": "release.sh refuses --force outside CI; drop it (it would fail at once after waiting in line)"}
+  ]
+}

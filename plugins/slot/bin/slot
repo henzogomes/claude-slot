@@ -1,0 +1,4070 @@
+#!/usr/bin/env python3
+"""slot - machine-wide job queue (stdlib only, Python 3.9+, macOS and Linux), version 4.
+
+Serialises heavy jobs (test runs, typechecks, builds, pushes that fire git hooks) across every
+terminal and agent session on one machine: one heavy job at a time by default, plus a light lane
+with two seats for short jobs (lint, a few unit tests, commit gates) that may run alongside it.
+The heavy queue runs the shortest predicted job first, with aging so nothing waits forever.
+Run `slot --help` for the full documentation.
+
+Version history, kept because the state files and the tests still refer to it: v1 = one queue;
+v2 = separate light lane; v3 = optional second heavy seat ("heavy pairing", off by default since
+it overloaded the machine); v4 = two light seats and seat release for nested light jobs.
+"""
+import sys
+try:
+    import fcntl      # flock: macOS and Linux only
+except ImportError:   # Windows (2026-12-11: slot runs on macOS and Linux, not ported to Windows)
+    fcntl = None
+if fcntl is None or sys.platform.startswith(('win', 'cygwin', 'msys')):
+    sys.stderr.write('slot: slot needs macOS or Linux (this is %s); nothing was run\n' % sys.platform)
+    sys.exit(70)
+
+import argparse
+import contextlib
+import io
+import errno
+import glob
+import hashlib
+import json
+import math
+import os
+import random
+import re
+import shlex
+import shutil
+import threading
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from datetime import datetime
+
+# Cheap first filter for the foreign-process check (heavy processes started outside the queue);
+# is_heavy_command() then decides from the program and its sub-command. ONE constant, keep it here.
+HEAVY_PATTERN = (
+    r'[v]itest|[p]laywright test|[p]laywright(/test)?/cli\.js test|[p]ytest|[d]otnet test'
+    r'|(?<!hook\.)[p]re-push|[p]re_push|[l]int-staged|[g]it push|[g]it commit|[m]ypy'   # not `-c hook.pre-push.enabled=false`
+)
+# Command lines that are never foreign: slot's own wrappers (the classic install path and this
+# file, wherever the plugin put it), Claude Code's shell-snapshot wrapper, the older polling script
+# slot replaced (wait-idle.sh), and git's long-lived fsmonitor daemon.
+SELF_PATH = os.path.abspath(__file__)
+FOREIGN_SKIP_SUBSTRINGS = ('/.claude/bin/slot', SELF_PATH, '/.claude/shell-snapshots/', 'wait-idle.sh',
+                           'fsmonitor--daemon')
+
+EXIT_INTERNAL = 70
+EXIT_TIMEOUT = 124
+TICKET_RE = re.compile(r'^\d{20}-\d+\.json$')
+SLOT_VERSION = 4
+LIGHT_V = 4    # light tickets written before v4 (no v, or v < 4) only know light seat 1
+
+# --uses inference from the cwd (v3): the `uses` cwd markers come from the user rules file (see
+# RULES FILE in --help); with no match a heavy job is conservatively `containers`.
+HEAVY_MAX_LIMIT = 2            # most heavy seats ever (v3 pairing)
+HEAVY_MAX_DEFAULT = 1          # with no heavy_max file: a missing file must never turn pairing back on
+                               # (two heavy jobs drove the load to 35 and filled swap on 2026-11-19)
+HEAD_PROTECT_DEFAULT = 600.0   # seconds; once the head waited longer, nothing may pass it
+LIGHT_MAX_DEFAULT = 2          # v4 light seats; the kill switch sets 1
+
+HELP_EPILOG = """\
+COMMANDS
+  slot run [--weight light|heavy] [--uses containers|host] [--urgent] [--label L]
+           [--class gate|batch] [--est SECONDS] [--max-wait SECONDS] [--precheck CMD]
+           [--no-auto-lane] -- CMD [ARGS...]
+      Take a ticket, wait your turn, run CMD as a child, release when it exits. stdin, stdout and
+      stderr are inherited by the child (never captured). Exit code = the child's exit code
+      (128+N if the child was killed by signal N). Default label = basename(cwd) + first 3 words
+      of CMD. Default class = gate. Default weight = heavy (some measured short kinds move to the
+      light lane on their own, see AUTOMATIC LIGHT LANE). --est = expected run seconds: shown in
+      `slot status` and used to order the heavy queue (shortest first). --precheck runs a quick
+      shell check first; if it fails nothing is queued or run. --uses (v3) says whether the job may start Docker/Testcontainers
+      containers; without it slot infers it from the cwd (see HEAVY PAIRING).
+  slot status [--json]
+      Both lanes: holder(s) (label, class, uses, pid, age, cwd, command), the ordered queue
+      (position, class, uses, label, waited, cwd, est) and, for the heavy lane, a `waiting:` line
+      saying why the head is not running yet. Shows OVERDUE when a heavy holder has run longer
+      than SLOT_OVERDUE_SECONDS and LIGHT-OVERRUN when the light holder has run longer than
+      SLOT_LIGHT_MAX_SECONDS. Never kills anything. --json: keys holder, queue, overdue,
+      state_dir (all four = the HEAVY lane, as in v1; `holder` = the longest-running heavy
+      holder) plus lanes: {heavy: {holder, queue, overdue}, light: {holder, queue, overrun}}.
+      v3 adds keys (additively, top-level key set unchanged) in lanes.heavy: holders (all heavy
+      holders, oldest first), heavy_max, heavy_max_src, running, unregistered_seats, waiting
+      (reason text or null), head_protected, passing (the ticket that may pass the head now, or
+      null), probe {load, load_max, mem_pressure} (null when the probes did not run); heavy
+      holder entries gain uses, uses_src, seat, overdue; heavy queue entries gain uses,
+      uses_src, v2_ticket, jumped_urgent. v4 adds keys (additively) in lanes.light: holders (all
+      seated light holders, oldest first; `holder` = the oldest), light_max, light_max_src,
+      running, unregistered_seats, parked (light jobs whose seat is released, see LIGHT LANE
+      v4), waiting (why the light head is not running, or null); light holder entries gain
+      seat and parked_s; light queue entries gain resume and old_ticket.
+  slot stats [--since 7d|24h|YYYY-MM-DD] [--session NAME] [--top N] [--json]
+      Analyses log.jsonl: waits per lane, per session, per kind of job, and light-lane candidates.
+  slot log [--tail N]
+      Last N (default 20) records of the audit log, human-readable. Raw log:
+      <state dir>/log.jsonl, one JSON object per finished job: ts, label, class, cwd, pid,
+      queued_at, started_at, ended_at, wait_s, run_s, exit, cmd (first 200 chars), weight, urgent,
+      lane, overrun (light job ran longer than SLOT_LIGHT_MAX_SECONDS). v3 adds: v, uses,
+      uses_src (flag|cwd|default), seat, heavy_max (the cap when the job started), passed (how
+      many queued tickets it started ahead of), paired_with (labels of the heavy jobs that ran
+      at the same time, [] when it ran alone) and alongside (true when paired_with is non-empty).
+      v4 adds: light_max (the light cap when the job started), light_parent (label of the light
+      job whose seat this job's queueing released, else null) and, on light records: light_seat
+      (1 or 2), gate_wait_s (seconds the ticket waited for the light gate WITHOUT a seat),
+      seat_released (true when the job gave its seat up while a child waited on slot),
+      released_n, parked_s.
+
+LANES (v2, heavy lane extended in v3)
+  Two lanes, each with its own FIFO queue:
+    heavy  at most TWO heavy jobs at a time, and two only under the HEAVY PAIRING rules below;
+           otherwise ONE (as in v2). Two Docker/Testcontainers jobs never run together: two
+           heavy jobs at once once drove the load to 42.
+    light  at most TWO light jobs at a time (v4; ONE before), and they MAY run while the heavy
+           lane runs. Kill switch: <state dir>/light_max = 1 (see LIGHT LANE v4).
+  A heavy job blocks other heavy jobs only; a light job blocks other light jobs only. A light job
+  with the heavy lane idle runs at once. Declare light with --weight light. No flag = heavy.
+
+  WHAT TO LABEL LIGHT: lint / ruff / black / gitleaks, mypy, small unit tests you expect to finish
+  under ~2 minutes with NO Docker/Testcontainers, git commit gates, and pushes whose hook runs
+  only those.
+  NOT LIGHT (heavy): anything that starts a container, full or per-directory test suites,
+  vitest / playwright / dotnet test, typechecks of a large project, builds, installs of big
+  dependency trees, pushes whose pre-push hook runs a typecheck or tests. WHEN UNSURE: HEAVY.
+
+  LIGHT ADMISSION GATE. A light ticket that may take a light seat (see LIGHT LANE v4) takes it
+  only when the system-wide free memory percentage (macOS memory_pressure, Linux MemAvailable)
+  is >= SLOT_LIGHT_MEM_FREE_PCT (default 15) AND the running heavy job has not grown swap by
+  SLOT_LIGHT_SWAP_GROWTH_MB (default 256) or more. With SLOT_LIGHT_LOAD_CHECK=1 the 1-minute load
+  average must also be below SLOT_LIGHT_LOAD_MAX (default = core count). While closed it
+  waits WITHOUT a seat (v4; before v4 it held the seat, shown as `preflight: gate wait`) and
+  prints `slot: light lane gated: load 9.2 >= 6.6` (or `memory free 9% < 15%`) on entry and
+  every 60 s. Once the ticket has been queued for SLOT_LOAD_MAX_SECONDS (default 600; v4 counts
+  from the queue time, so waits never stack up job after job) it prints a LOADED line and
+  proceeds anyway, so a loaded machine never starves light jobs. SLOT_LOAD_MAX_SECONDS=0 turns
+  the gate off. A failing probe fails OPEN (stderr note), it never blocks. The gate is checked
+  every SLOT_LIGHT_GATE_POLL seconds (default 5). Light jobs skip the foreign-process check.
+
+  --urgent (either weight): the ticket sorts ahead of every non-urgent ticket in its lane
+  (urgent tickets FIFO among themselves, urgent beats batch aging). It NEVER preempts a running
+  job. Use it only for a job that blocks a merge or a teammate, not for convenience: if
+  everyone is urgent, nobody is.
+
+  LIGHT OVERRUN. A light job running longer than SLOT_LIGHT_MAX_SECONDS (default 180) is flagged
+  LIGHT-OVERRUN in `slot status` and gets overrun:true in its log record. It is never killed:
+  relabel it --weight heavy next time.
+
+HEAVY PAIRING (v3, off by default: heavy_max = 1)
+  Every heavy job is classified `containers` (may start Docker/Testcontainers containers, e.g. in
+  a Docker VM) or `host` (runs on the host only). An explicit --uses wins. Otherwise slot infers
+  it from the cwd with the `uses` markers of the RULES FILE (a `containers` marker is checked
+  first); ANYTHING ELSE = containers. Tickets and holders written by v1/v2 have no `uses` and
+  count as containers.
+  With an empty heavy lane the queue head starts (as in v2), whatever it is. With one heavy job
+  running, a second one may start only when ALL of these hold:
+    - the cap allows 2 (kill switch below);
+    - at most one of the two is `containers`;
+    - neither is --class batch (a batch job runs alone: it needs an empty lane and blocks a
+      second job while it runs);
+    - the running job has finished its preflight and is registered;
+    - the 1-minute load average is below SLOT_PAIR_LOAD_MAX (default: core count);
+    - memory pressure is normal (macOS: sysctl kern.memorystatus_vm_pressure_level == 1; Linux:
+      PSI /proc/pressure/memory, see OS PROBES); a
+      failing or unknown probe counts as NOT normal (fails safe: no second job);
+    - no v1/v2-format ticket is queued in the heavy lane (old wrappers only know holder.lock, so
+      pairing waits until they drain; with them queued the lane behaves exactly like v2).
+  ORDER: when a seat frees, the first ticket in queue order that is eligible starts, so a later
+  job may pass an earlier one that cannot run yet (e.g. a host job passing a containers job
+  while a containers job runs). HEAD PROTECTION: once the queue head has waited longer than
+  SLOT_HEAD_PROTECT_SECONDS (default 600) nothing may pass it; it runs next, when eligible, so a
+  batch head eventually gets its empty lane. --urgent still sorts first in its lane, but obeys
+  the pairing rules and does not jump a non-urgent head that is already protected.
+  KILL SWITCH: `echo 1 > <state dir>/heavy_max` (all waiters see it at their next poll; remove
+  the file or write 2 to re-enable), or SLOT_HEAVY_MAX=1 in one process's environment (the
+  env var wins over the file). Jobs already running are never stopped; no new pair starts. An
+  unreadable or invalid value counts as 1.
+
+LIGHT LANE v4 ("1 heavy + 2 light")
+  SEATS. Seat 1 = holder-light.lock/holder-light.json (the v2/v3 files), seat 2 =
+  holder-light2.lock/holder-light2.json. With N free seats (N = light max minus running light
+  jobs), the first N tickets in light queue order may start (each still subject to the gate).
+  Every v4 decision happens under admit-light.lock. KILL SWITCH: `echo 1 > <state
+  dir>/light_max` (all waiters see it at their next poll; remove the file or write 2 to
+  re-enable), or SLOT_LIGHT_MAX=1 in one process's environment (the env var wins over the
+  file). Running jobs are never stopped. An unreadable or invalid value counts as 1.
+  OLD WAITERS. Light tickets written before v4 (no `v`, or v < 4) belong to wrappers that only
+  know seat 1. While one is queued the second light seat is not used: the lane behaves exactly
+  like v3 until they drain.
+  SEAT RELEASE (parking). A `slot run` that must queue (it is not re-entrant: no valid
+  SLOT_HELD) and whose process ancestry contains a light holder wrapper leaves a park request
+  in light-park/. That light holder (v4) then releases its seat within SLOT_PARK_POLL seconds
+  (default 1) and keeps running unseated ("parked") while the request lives, i.e. while its
+  child waits on slot AND while that child runs. When the last request is gone it takes a seat
+  back through a resume ticket that sorts at the head of the light queue (no gate wait). A
+  parked job's SLOT_HELD stays valid (the record moves to light-park/<token>.parked.json), so
+  re-entrancy is unchanged. A re-entrant nested call (valid SLOT_HELD, the normal case: git
+  hooks inherit it) never queues, so it never parks anything.
+
+QUEUE SEMANTICS
+  Heavy lane order = gate tickets by queue time, then batch tickets by queue time (urgent first).
+  A batch ticket only gets its turn when no live gate ticket is queued, unless it has waited
+  longer than SLOT_BATCH_MAX_WAIT (aging): it is then promoted to gate class keeping its original
+  queue time. Use --class batch for benchmarks and full suites, gate (default) for pushes and
+  targeted tests. The light lane is plain FIFO (urgent first); --class has no effect there.
+  Light lane (v4): see LIGHT LANE v4; v1-v3 light waiters only attempt holder-light.lock as
+  the first live ticket, which gives FIFO. Heavy lane (v3): each waiter takes the short-lived admission lock
+  (admit.lock), recomputes the order and the pairing rules, and only the chosen ticket takes a
+  free seat lock (seat 1 = holder.lock, the v1/v2 lock; seat 2 = holder2.lock), all under that
+  admission lock. Dead tickets (owner gone) are pruned by anyone who sees them.
+  While queued, one line goes to stderr on entry and every 60 s:
+      slot: queued #3 (2 ahead) behind 'my-api pytest -q' running 12m
+  (light lane: `queued #1 (0 ahead) [light lane] behind ...`)
+  and `slot: running 'label' (waited 4m)` when the turn starts. Nothing else is printed on stderr
+  except foreign-process / load waiting lines, the light gate lines and the LOADED notice.
+  Heavy lane: once holding the lock, slot looks for foreign heavy processes (test runs and pushes
+  started outside the queue, e.g. in your own terminal; see FOREIGN PROCESSES), then does the load
+  wait (1-min load >= core count: re-check every 30 s, at most
+  SLOT_LOAD_MAX_SECONDS, then prints LOADED and proceeds). Descendants of ANY slot holder wrapper
+  (either lane) are queue-aware and never count as foreign.
+
+CURRENT DEFAULTS (since 2026-12-10; they replace parts of the older text above)
+  NO LOAD WAIT. A heavy job does not wait for the load average to drop (it mostly measured the job
+    that just ended and held the seat empty). SLOT_HEAVY_LOAD_CHECK=1 brings the wait back.
+  FOREIGN PROCESSES. Before a heavy job starts, slot looks once for test runs and pushes started
+    outside the queue (not descendants of a slot wrapper) that are using CPU. It does not wait for
+    them: it starts beside them, prints a BESIDE line and records it in the log and `slot status`.
+    SLOT_FOREIGN_WAIT=1 brings back the capped wait (SLOT_FOREIGN_MAX_SECONDS).
+  SHORTEST JOB FIRST. The heavy queue runs the job with the shortest predicted run time first
+    (--est, else the median of the last successful runs of the same kind of job in the same repo,
+    else SLOT_SJF_UNKNOWN = 180 s). A ticket that has waited SLOT_SJF_AGING (600 s) goes ahead of
+    every younger one, in arrival order, so nothing waits forever. SLOT_SJF=0 turns it off.
+  AUTOMATIC LIGHT LANE. A heavy job whose every simple command is a measured short kind moves to
+    the light lane and prints `lane: light (automatic: ...)`. Built in: `yarn install` and vitest on
+    1-3 explicit test files; more kinds come from the RULES FILE. --no-auto-lane (or
+    SLOT_AUTO_LIGHT=0) keeps a job heavy.
+  SLEEP-AWARE TIMES. Waits and run times leave out the time the machine slept (wall clock minus
+    the monotonic clock); the log records wait_asleep_s / run_asleep_s.
+  KEEP AWAKE. While a job runs, slot keeps the machine from idle-sleeping (macOS caffeinate -i -w
+    <pid>; Linux systemd-inhibit when systemd runs). SLOT_KEEP_AWAKE=0 turns it off.
+  METER. The job's process tree is sampled every SLOT_METER_SECONDS while it runs; peak memory
+    and CPU go to the log and `slot status`. SLOT_METER=0 turns it off.
+
+RULES FILE
+  Team- or machine-specific rules: $SLOT_RULES, else ${XDG_CONFIG_HOME:-~/.config}/slot/rules.json.
+  A missing file = no extra rules. A malformed file = one warning on stderr, no extra rules; slot
+  still runs the job. Keys starting with `_` or `$` are comments. Example:
+    {
+      "uses": {"host": ["my-web-app"], "containers": ["my-api", "my-data"]},
+      "auto_light": [{"argv": ["git", "push"], "cwd": "my-data",
+                      "kind": "data push (hook runs lint only)"}],
+      "refuse": [{"argv": ["deploy.sh", "--prod"],
+                  "message": "deploy.sh refuses --prod from a laptop; use the pipeline"}]
+    }
+  uses        cwd substrings for --uses inference: a heavy job whose cwd contains a `containers`
+              marker is `containers` (checked first), one with a `host` marker is `host`.
+  auto_light  measured short kinds that go to the light lane on their own. argv[0] = the
+              program's base name; every later word must be among its first len(argv)
+              arguments (["git", "push"] matches `git push` and `git -q push`). `cwd` (optional)
+              = a substring of the job's working directory. `kind` = the reason shown and logged.
+  refuse      commands that would fail at once: slot prints NOT QUEUED + message and exits 2
+              without queueing. argv[0] = the base name of a word of the command line (the first
+              such word); every later word must appear after it in the same simple command.
+
+STATE LAYOUT (<state dir>, default ~/.claude/state/slot)
+  heavy lane seat 1 (unchanged since v1): queue/, holder.lock, holder.json
+  heavy lane seat 2 (v3):                 holder2.lock, holder2.json (same queue/)
+  heavy admission lock (v3):              admit.lock
+  kill switch (v3, optional):             heavy_max (a number: 1 = one heavy job at a time)
+  light lane:                             queue-light/, holder-light.lock, holder-light.json
+  light lane seat 2 (v4):                 holder-light2.lock, holder-light2.json
+  light admission lock (v4):              admit-light.lock
+  light kill switch (v4, optional):       light_max (a number: 1 = one light job at a time)
+  light seat release (v4):                light-park/ (<token>.<pid>.req requests, flocked by
+                                          the requester; <token>.parked.json parked holders)
+  other files:                            log.jsonl (one record per finished job), metrics/,
+                                          foreign-past.json, guard.jsonl (the plugin's guard hook)
+  log.jsonl is shared. v1 tickets and holder.json have no weight/urgent fields: always heavy.
+  v1/v2 tickets and holders have no `uses` field: always containers.
+
+RE-ENTRANCY
+  The wrapper exports SLOT_HELD=<state-dir-hash>:<holder token> to the child. A `slot run` whose
+  SLOT_HELD matches the CURRENT live holder token of ANY seat of EITHER lane (or of a parked light
+  job, v4) runs CMD directly (exec, no queue, no log record), so `slot run -- git push` whose pre-push hook also calls `slot run -- ...`
+  cannot deadlock. A stale or mismatching SLOT_HELD is ignored.
+
+SIGNALS
+  The child runs in its own session / process group. SIGINT, SIGTERM and SIGHUP to the wrapper
+  are forwarded as SIGTERM to the child's process group (exact PGID), the wrapper waits for the
+  child, releases, and exits 128+N. A queued wrapper just leaves the queue. slot never kills by
+  name and never kills an overdue / overrunning holder.
+
+KNOWN GAP
+  The lock fd is close-on-exec (not inherited), so a wrapper that is SIGKILLed releases the lock
+  immediately and the next waiter proceeds (both lanes). The price: if the wrapper is SIGKILLed,
+  its child (a different process group) keeps running WITHOUT the lock. That is the foreign-
+  process check's job for the next heavy job, but it is a real gap; no log record is written for
+  it either. A job mislabelled light that is really heavy is only caught by the load gate and the
+  LIGHT-OVERRUN flag, never stopped.
+
+ENVIRONMENT
+  SLOT_STATE_DIR          state directory (default ~/.claude/state/slot, created 0700)
+  SLOT_RULES              rules file (default ${XDG_CONFIG_HOME:-~/.config}/slot/rules.json)
+  SLOT_KEEP_AWAKE=0       do not keep the machine awake while a job runs
+  SLOT_AUTO_LIGHT=0       never move a job to the light lane automatically
+  SLOT_SJF=0              heavy queue in arrival order instead of shortest job first
+  SLOT_SJF_AGING          seconds after which a ticket goes ahead of younger ones (default 600)
+  SLOT_SJF_UNKNOWN        predicted run seconds when nothing is known (default 180)
+  SLOT_HEAVY_LOAD_CHECK=1 bring back the heavy lane's load wait
+  SLOT_LIGHT_LOAD_CHECK=1 bring back the light gate's load test
+  SLOT_LIGHT_SWAP_GROWTH_MB  light gate: heavy job swap growth that closes the gate (default 256)
+  SLOT_FOREIGN_WAIT=1     wait (capped) for foreign heavy processes instead of starting beside them
+  SLOT_METER=0            do not sample the job's process tree; SLOT_METER_SECONDS = sample interval
+  SLOT_STATUS_VERBOSE=1   `slot status` in the full text layout; SLOT_STATUS_RECENT = finished
+                          jobs listed (default 10)
+  SLOT_OVERDUE_SECONDS    heavy holder age flagged OVERDUE in status (default 5400)
+  SLOT_BATCH_MAX_WAIT     seconds before a waiting batch ticket is promoted (default 2700)
+  SLOT_SKIP_FOREIGN_CHECK=1  skip the foreign-process check (tests)
+  SLOT_FOREIGN_MAX_SECONDS   give up waiting on a foreign process after this many seconds and start
+                             anyway, recorded in the output, the log and `slot status` (default 300;
+                             <= 0 = wait forever)
+  SLOT_LOAD_MAX_SECONDS   max seconds of load wait / light gate wait (default 600; 0 skips both)
+  SLOT_LOAD_LIMIT         heavy load threshold (default: core count)
+  SLOT_LIGHT_LOAD_MAX     light gate load threshold (default: core count, same as the heavy
+                          preflight; lowering it makes light jobs wait for a quieter machine,
+                          at the cost of delay, up to SLOT_LOAD_MAX_SECONDS)
+  SLOT_LIGHT_MEM_FREE_PCT light gate minimum free memory percentage (default 15)
+  SLOT_LIGHT_MAX_SECONDS  light run time flagged LIGHT-OVERRUN (default 180)
+  SLOT_LIGHT_GATE_POLL    seconds between light gate checks (default 5)
+  SLOT_FAKE_LOAD          tests: replaces the light gate's load probe. A number, or the path of a
+                          file holding a number (re-read at every check)
+  SLOT_FAKE_MEM_FREE_PCT  tests: replaces the memory probe. A number, a file path, or `fail`
+                          (simulates a failing probe)
+  SLOT_HEAVY_MAX          v3 kill switch for this process: 1 = one heavy job at a time (wins
+                          over the <state dir>/heavy_max file; default 1, at most 2)
+  SLOT_PAIR_LOAD_MAX      v3: a second heavy job starts only below this 1-min load (default:
+                          core count). The load probe honours SLOT_FAKE_LOAD.
+  SLOT_HEAD_PROTECT_SECONDS  v3: head protection window (default 600)
+  SLOT_FAKE_MEM_PRESSURE  tests: replaces the memory pressure probe (1 normal, 2 warn, 4
+                          critical). A number, a file path, or `fail`
+  SLOT_LIGHT_MAX          v4 light kill switch for this process: 1 = one light job at a time
+                          (wins over the <state dir>/light_max file; default 2). Not to be
+                          confused with SLOT_LIGHT_MAX_SECONDS
+  SLOT_PARK_POLL          v4: seconds between a light holder's checks for park requests
+                          (default 1)
+  SLOT_PSI_WARN_SOME      Linux: PSI `some avg10` at or above which memory pressure is warn (10)
+  SLOT_PSI_CRIT_FULL      Linux: PSI `full avg10` at or above which it is critical (10)
+  SLOT_CGROUP_ROOT        Linux: cgroup v2 mount searched for container cgroups (/sys/fs/cgroup)
+
+OS PROBES (2026-12-11: macOS and Linux; Windows exits 70 "slot needs macOS or Linux")
+  probe                 macOS                                   Linux
+  free memory %         memory_pressure "free percentage"       /proc/meminfo MemAvailable/MemTotal
+  memory pressure       sysctl kern.memorystatus_vm_pressure_   PSI /proc/pressure/memory: full avg10
+                        level (1 normal, 2 warn, 4 critical)    >= 10 critical, some avg10 >= 10 warn;
+                                                                no PSI: MemAvailable < 5% / < 10%
+  swap used             sysctl vm.swapusage                     /proc/meminfo SwapTotal - SwapFree
+  process table, cpu,   ps -axww / ps -axo                      /proc/<pid>/stat and cmdline
+  rss, elapsed
+  session of a wrapper  ps eww (environment)                    /proc/<pid>/environ
+  container cpu/memory  the colima/Docker VM process            container cgroups (v2: docker,
+  (`vm` in status/log)                                          nerdctl, podman scopes); cgroup v1:
+                                                                containerd-shim/conmon trees; 0 if none
+  keep awake            caffeinate -i -w <pid>                  systemd-inhibit (only when systemd
+                                                                runs; none in containers)
+  core count            os.cpu_count()                          CPU affinity mask (cpuset aware)
+  A failing probe behaves as on macOS: the light gate fails open, heavy pairing fails safe.
+
+EXIT CODES
+  child's code   normal            128+N   child killed by signal N / wrapper got signal N
+  124            --max-wait expired, CMD was not run
+  70             internal error before CMD started (fail closed: CMD was NOT run)
+  127 / 126      CMD not found / not executable (checked before queueing)
+  2              usage error
+
+LONG WAITS (agents)
+  The agent Bash tool caps a foreground call at 10 minutes. A `slot run` that may queue longer
+  (anything behind a long test run or benchmark) MUST be started with run_in_background and
+  awaited by its completion notification - never a poll loop.
+"""
+
+
+class Interrupted(BaseException):
+    def __init__(self, sig):
+        BaseException.__init__(self, sig)
+        self.sig = sig
+
+
+class WaitTimeout(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- helpers
+
+def say(msg):
+    try:
+        sys.stderr.write('slot: %s\n' % msg)
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def env_num(name, default, cast=float):
+    raw = os.environ.get(name)
+    if raw is None or raw == '':
+        return default
+    try:
+        return cast(raw)
+    except ValueError:
+        return default
+
+
+def fmt_dur(s):
+    s = int(max(0, s))
+    if s < 60:
+        return '%ds' % s
+    if s < 3600:
+        return '%dm' % (s // 60)
+    return '%dh%02dm' % (s // 3600, (s % 3600) // 60)
+
+
+def pid_alive(pid):
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def read_json(path):
+    try:
+        with open(path, 'r') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def atomic_write_json(path, obj):
+    tmp = '%s.tmp-%d-%s' % (path, os.getpid(), uuid.uuid4().hex[:8])
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, json.dumps(obj).encode('utf-8'))
+    finally:
+        os.close(fd)
+    os.rename(tmp, path)
+
+
+def is_lock_error(e):
+    return isinstance(e, BlockingIOError) or getattr(e, 'errno', None) in (
+        errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES)
+
+
+class Seat(object):
+    """One running place in a lane = a lock file + a holder file."""
+
+    def __init__(self, n, lockpath, holderpath):
+        self.n = n
+        self.lockpath = lockpath
+        self.holderpath = holderpath
+
+
+class Lane(object):
+    """One lane = its own ticket directory and its seats. lockpath/holderpath = seat 1 (the v1/v2
+    files). The heavy lane has two seats since v3; the light lane has two since v4."""
+
+    def __init__(self, name, queue, seats):
+        self.name = name
+        self.light = (name == 'light')
+        self.queue = queue
+        self.seats = seats
+        self.lockpath = seats[0].lockpath
+        self.holderpath = seats[0].holderpath
+
+
+class State(object):
+    def __init__(self):
+        d = os.environ.get('SLOT_STATE_DIR') or os.path.join(
+            os.path.expanduser('~'), '.claude', 'state', 'slot')
+        self.dir = os.path.abspath(d)
+        # heavy lane = the v1 layout, untouched (a still-running v1 wrapper keeps working).
+        # light lane = a SEPARATE ticket dir + lock + holder file: v1 wrappers never see light
+        # tickets, so they cannot queue behind them or mistake them for heavy ones.
+        # v3: heavy seat 2 = holder2.lock + holder2.json; v1/v2 wrappers never touch them.
+        self.heavy = Lane('heavy', os.path.join(self.dir, 'queue'), [
+            Seat(1, os.path.join(self.dir, 'holder.lock'), os.path.join(self.dir, 'holder.json')),
+            Seat(2, os.path.join(self.dir, 'holder2.lock'), os.path.join(self.dir, 'holder2.json'))])
+        # v4: light seat 2 = holder-light2.lock + holder-light2.json; v2/v3 wrappers never touch it.
+        self.light = Lane('light', os.path.join(self.dir, 'queue-light'), [
+            Seat(1, os.path.join(self.dir, 'holder-light.lock'),
+                 os.path.join(self.dir, 'holder-light.json')),
+            Seat(2, os.path.join(self.dir, 'holder-light2.lock'),
+                 os.path.join(self.dir, 'holder-light2.json'))])
+        self.logpath = os.path.join(self.dir, 'log.jsonl')
+        self.admitpath = os.path.join(self.dir, 'admit.lock')
+        self.heavy_max_path = os.path.join(self.dir, 'heavy_max')
+        self.light_admitpath = os.path.join(self.dir, 'admit-light.lock')
+        self.light_max_path = os.path.join(self.dir, 'light_max')
+        self.parkdir = os.path.join(self.dir, 'light-park')
+
+    @property
+    def lanes(self):
+        return (self.heavy, self.light)
+
+    def lane(self, weight):
+        return self.light if weight == 'light' else self.heavy
+
+    @property
+    def hash(self):
+        return hashlib.sha256(os.path.realpath(self.dir).encode('utf-8')).hexdigest()[:12]
+
+    def ensure(self):
+        if not os.path.isdir(self.dir):
+            os.makedirs(self.dir, 0o700, exist_ok=True)
+            os.chmod(self.dir, 0o700)
+        for ln in self.lanes:
+            if not os.path.isdir(ln.queue):
+                os.makedirs(ln.queue, 0o700, exist_ok=True)
+        if not os.path.isdir(self.parkdir):
+            os.makedirs(self.parkdir, 0o700, exist_ok=True)
+        if not os.access(self.dir, os.W_OK | os.X_OK) or not all(
+                os.access(ln.queue, os.W_OK | os.X_OK) for ln in self.lanes):
+            raise OSError(errno.EACCES, 'state dir not writable', self.dir)
+
+
+# --------------------------------------------------------------------------- queue
+
+def ticket_dead(path, pid):
+    """Dead = owner pid gone OR nobody holds the ticket's flock (covers zombies and pid reuse).
+    Returns None if the file vanished meanwhile."""
+    if not pid_alive(pid):
+        return True
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError as e:
+            if is_lock_error(e):
+                return False  # owner holds LOCK_EX: alive
+            return False
+        return True  # we got it: the owner's lock is gone
+    finally:
+        os.close(fd)
+
+
+def read_queue(lane, prune=True):
+    """Live tickets of one lane, ordered: urgent first (FIFO), then gate by seq, then batch by seq
+    (with aging promotion). The light lane ignores the class: plain FIFO."""
+    try:
+        names = os.listdir(lane.queue)
+    except OSError:
+        return []
+    now = time.time()
+    batch_max = env_num('SLOT_BATCH_MAX_WAIT', 2700.0)
+    out = []
+    for n in names:
+        path = os.path.join(lane.queue, n)
+        if not TICKET_RE.match(n):
+            if prune and n.startswith('.tmp-'):
+                try:
+                    if now - os.stat(path).st_mtime > 60:
+                        os.unlink(path)
+                except OSError:
+                    pass
+            continue
+        t = read_json(path)
+        if not isinstance(t, dict):
+            try:
+                if prune and now - os.stat(path).st_mtime > 60:
+                    os.unlink(path)
+            except OSError:
+                pass
+            continue
+        dead = ticket_dead(path, t.get('pid'))
+        if dead is None:
+            continue
+        if dead:
+            if prune:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            continue
+        t['_seq'] = n[:-5]
+        t['_path'] = path
+        qa = t.get('queued_at') or now
+        batch = (t.get('class') == 'batch') and not lane.light
+        t['_promoted'] = (batch and now - qa > batch_max)
+        t['_rank'] = 0 if (not batch or t['_promoted']) else 1
+        t['_urgent'] = bool(t.get('urgent'))
+        # v3: a ticket without `uses` was written by v1/v2 (or by hand): count it as containers.
+        t['_v2'] = 'uses' not in t
+        t['_uses'] = 'host' if t.get('uses') == 'host' else 'containers'
+        t['_jumped'] = False
+        # v4: a light ticket written before v4 belongs to a wrapper that only knows light seat 1
+        v = t.get('v')
+        t['_old'] = not (isinstance(v, int) and v >= LIGHT_V)
+        # v4: a parked light job taking its seat back sorts first in the light lane
+        t['_resume'] = bool(lane.light and t.get('resume'))
+        out.append(t)
+    sjf = (not lane.light) and os.environ.get('SLOT_SJF', '1') != '0'
+    aging = env_num('SLOT_SJF_AGING', 600.0)
+    unknown = env_num('SLOT_SJF_UNKNOWN', 180.0)
+
+    def sjf_key(t):
+        # Shortest predicted job first (since 2026-12-10); a ticket that has waited `aging` seconds
+        # goes ahead of every younger one, in arrival order, so nothing waits forever.
+        if not sjf:
+            return (0, 0)
+        if awake_since(t.get('queued_at') or now, t.get('queued_mono'))[0] >= aging:
+            return (0, 0)
+        p = t.get('est') or t.get('pred_s')
+        return (1, float(p) if p else unknown)
+    for t in out:
+        t['_sjf'] = sjf_key(t)
+    out.sort(key=lambda t: (0 if t['_resume'] else 1, 0 if t['_urgent'] else 1,
+                            0 if t['_urgent'] else t['_rank'], t['_sjf'], t['_seq']))
+    if not lane.light:
+        out = protect_against_urgent(out, now)
+    return out
+
+
+def head_protect_seconds():
+    return env_num('SLOT_HEAD_PROTECT_SECONDS', HEAD_PROTECT_DEFAULT)
+
+
+def protect_against_urgent(out, now):
+    """v3 head protection vs --urgent: the first non-urgent ticket, once it has waited longer
+    than the protection window, sorts ahead of the urgent tickets queued AFTER it (urgent
+    tickets queued before it stay ahead). Without urgent tickets the order is the v2 order."""
+    window = head_protect_seconds()
+    first = next((i for i, t in enumerate(out) if not t['_urgent']), None)
+    if first is None or first == 0:
+        return out
+    t = out[first]
+    if now - (t.get('queued_at') or now) <= window:
+        return out
+    before = [u for u in out[:first] if u['_seq'] < t['_seq']]
+    after = [u for u in out[:first] if u['_seq'] >= t['_seq']]
+    if not after:
+        return out
+    t['_jumped'] = True
+    return before + [t] + after + out[first + 1:]
+
+
+def read_holder(lane):
+    """Holder record of a seat (or of a lane's seat 1: Lane has the same attributes)."""
+    h = read_json(lane.holderpath)
+    if isinstance(h, dict) and pid_alive(h.get('pid')):
+        return h
+    return None
+
+
+def read_holders(lane):
+    """Live holder records of every seat of a lane, as (seat, record)."""
+    out = []
+    for seat in lane.seats:
+        h = read_holder(seat)
+        if h:
+            out.append((seat, h))
+    return out
+
+
+def holder_lock_held(lane):
+    """True if some process holds the lock (probe with a shared lock, released at once).
+    Accepts a Seat or a Lane (= its seat 1)."""
+    try:
+        fd = os.open(lane.lockpath, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError as e:
+            return is_lock_error(e)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def make_ticket(lane, meta, seq_ns=None):
+    seq = '%020d-%d' % (seq_ns if seq_ns is not None else time.time_ns(), os.getpid())
+    tmp = os.path.join(lane.queue, '.tmp-%d-%s' % (os.getpid(), uuid.uuid4().hex[:8]))
+    fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)  # liveness proof travels with the inode across the rename
+        os.write(fd, json.dumps(meta).encode('utf-8'))
+        final = os.path.join(lane.queue, seq + '.json')
+        os.rename(tmp, final)
+    except BaseException:
+        os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return final, fd
+
+
+# --------------------------------------------------------------------------- OS probes (2026-12-11)
+# Every probe that differs between macOS and Linux lives in one small function with the macOS and the
+# Linux source side by side (the macOS branches are the code as it was before the Linux port). The
+# Linux parsers take the /proc or /sys file text as input, so their unit tests run on any OS.
+
+IS_DARWIN = sys.platform == 'darwin'
+IS_LINUX = sys.platform.startswith('linux')
+
+# Linux memory pressure level from PSI (/proc/pressure/memory), mapped onto the macOS levels
+# (kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical):
+#   critical (4): `full avg10` >= SLOT_PSI_CRIT_FULL (default 10) - for 10% of the last 10 s every
+#                 non-idle task was stalled on memory at once (thrashing, near OOM);
+#   warn (2):     `some avg10` >= SLOT_PSI_WARN_SOME (default 10) - some task waited on memory 10% of
+#                 the last 10 s (reclaim/swap is slowing work down);
+#   normal (1):   otherwise.
+# Without PSI (kernel < 4.20 or booted with psi=0), from MemAvailable/MemTotal: < 5% critical,
+# < 10% warn, else normal.
+PSI_WARN_SOME_AVG10 = 10.0
+PSI_CRIT_FULL_AVG10 = 10.0
+MEMAVAIL_WARN_PCT = 10.0
+MEMAVAIL_CRIT_PCT = 5.0
+
+# Linux container runtimes run natively, one cgroup (v2) per container. Paths under /sys/fs/cgroup.
+CGROUP_CONTAINER_GLOBS = (
+    'system.slice/docker-*.scope',                                         # Docker, systemd driver
+    'docker/*',                                                            # Docker, cgroupfs driver
+    'system.slice/nerdctl-*.scope',                                        # nerdctl/containerd
+    'machine.slice/libpod-*.scope',                                        # rootful podman
+    'user.slice/user-*.slice/user@*.service/user.slice/libpod-*.scope',    # rootless podman
+    'user.slice/user-*.slice/user@*.service/user.slice/docker-*.scope',    # rootless Docker
+)
+CONTAINER_SHIM_COMMS = ('containerd-shim', 'conmon')   # cgroup v1 fallback: their process trees
+
+
+def _read_text(path):
+    with open(path, 'r', errors='replace') as f:
+        return f.read()
+
+
+def parse_meminfo(text):
+    """/proc/meminfo text -> {field: kB}."""
+    kv = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].endswith(':'):
+            try:
+                kv[parts[0][:-1]] = int(parts[1])
+            except ValueError:
+                pass
+    return kv
+
+
+def meminfo_free_pct(kv):
+    """Free memory % from parsed /proc/meminfo: MemAvailable / MemTotal (MemFree + Buffers + Cached
+    on kernels before 3.14, which have no MemAvailable). Raises ProbeError."""
+    total = kv.get('MemTotal')
+    if not total:
+        raise ProbeError('/proc/meminfo: no MemTotal')
+    avail = kv.get('MemAvailable')
+    if avail is None:
+        avail = kv.get('MemFree', 0) + kv.get('Buffers', 0) + kv.get('Cached', 0)
+    return round(100.0 * avail / total, 1)
+
+
+def parse_psi(text):
+    """/proc/pressure/memory text -> {'some': {'avg10': f, 'avg60': f, 'avg300': f, 'total': f}, 'full': {...}}."""
+    out = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if not parts or parts[0] not in ('some', 'full'):
+            continue
+        vals = {}
+        for kv in parts[1:]:
+            k, _, v = kv.partition('=')
+            try:
+                vals[k] = float(v)
+            except ValueError:
+                pass
+        out[parts[0]] = vals
+    return out
+
+
+def psi_level(psi):
+    """Parsed PSI -> 1 normal, 2 warn, 4 critical (thresholds above). Raises ProbeError if no 'some' line."""
+    if 'avg10' not in psi.get('some', {}):
+        raise ProbeError('PSI: no "some avg10" value')
+    some = psi['some']['avg10']
+    full = psi.get('full', {}).get('avg10', 0.0)
+    if full >= env_num('SLOT_PSI_CRIT_FULL', PSI_CRIT_FULL_AVG10):
+        return 4
+    if some >= env_num('SLOT_PSI_WARN_SOME', PSI_WARN_SOME_AVG10):
+        return 2
+    return 1
+
+
+def memavail_level(free_pct):
+    """Fallback level from the free memory % when the kernel has no PSI."""
+    if free_pct < MEMAVAIL_CRIT_PCT:
+        return 4
+    if free_pct < MEMAVAIL_WARN_PCT:
+        return 2
+    return 1
+
+
+def os_mem_free_pct():
+    """System-wide free memory percentage. Raises ProbeError.
+    macOS: the "free percentage" line of `memory_pressure` (read-only, ~30 ms).
+    Linux: MemAvailable / MemTotal from /proc/meminfo."""
+    if IS_LINUX:
+        try:
+            return meminfo_free_pct(parse_meminfo(_read_text('/proc/meminfo')))
+        except OSError as e:
+            raise ProbeError('/proc/meminfo: %s' % (e,))
+    try:
+        out = subprocess.run(['memory_pressure'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             universal_newlines=True, timeout=10, check=True).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ProbeError('memory_pressure: %s' % (e,))
+    m = re.search(r'free percentage:\s*(\d+(?:\.\d+)?)\s*%', out)
+    if not m:
+        raise ProbeError('memory_pressure: no "free percentage" line in its output')
+    return float(m.group(1))
+
+
+def os_mem_pressure_raw():
+    """Memory pressure level as text ("1", "2" or "4"). Raises ProbeError.
+    macOS: sysctl -n kern.memorystatus_vm_pressure_level.
+    Linux: PSI /proc/pressure/memory (psi_level); without PSI, the MemAvailable % (memavail_level)."""
+    if IS_LINUX:
+        try:
+            return str(psi_level(parse_psi(_read_text('/proc/pressure/memory'))))
+        except (OSError, ProbeError):
+            pass   # no PSI in this kernel (absent, or EOPNOTSUPP with psi=0): use MemAvailable
+        try:
+            return str(memavail_level(meminfo_free_pct(parse_meminfo(_read_text('/proc/meminfo')))))
+        except OSError as e:
+            raise ProbeError('/proc/meminfo: %s' % (e,))
+    try:
+        return subprocess.run(['sysctl', '-n', 'kern.memorystatus_vm_pressure_level'],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              universal_newlines=True, timeout=3, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ProbeError('sysctl: %s' % (e,))
+
+
+def cpu_cores():
+    """Cores this process may use. macOS: os.cpu_count(). Linux: the CPU affinity mask (a cpuset,
+    taskset or container --cpuset-cpus), which os.cpu_count() ignores."""
+    if IS_LINUX:
+        try:
+            return len(os.sched_getaffinity(0)) or os.cpu_count() or 4
+        except (AttributeError, OSError):
+            pass
+    return os.cpu_count() or 4
+
+
+def parse_proc_stat(text):
+    """/proc/<pid>/stat text -> (comm, ppid, cpu_ticks, start_ticks, rss_pages). The comm field is in
+    parentheses and may itself hold spaces or ')', so split at the LAST ')'."""
+    lp, rp = text.index('('), text.rindex(')')
+    f = text[rp + 2:].split()       # f[0] is field 3 (state); field n is f[n - 3]
+    return text[lp + 1:rp], int(f[1]), int(f[11]) + int(f[12]), int(f[19]), int(f[21])
+
+
+def parse_cmdline(raw, comm):
+    """/proc/<pid>/cmdline bytes -> command line as `ps` prints it ("[comm]" when empty: a kernel thread
+    or a zombie)."""
+    args = [a.decode('utf-8', 'replace') for a in raw.split(b'\0') if a]
+    return ' '.join(args) if args else '[%s]' % comm
+
+
+def parse_environ(raw):
+    """/proc/<pid>/environ bytes -> {NAME: value}."""
+    env = {}
+    for item in raw.split(b'\0'):
+        k, sep, v = item.decode('utf-8', 'replace').partition('=')
+        if sep and k:
+            env[k] = v
+    return env
+
+
+def fmt_etime(secs):
+    """Elapsed seconds -> ps ETIME text ([[dd-]hh:]mm:ss)."""
+    secs = int(max(0, secs))
+    d, rem = divmod(secs, 86400)
+    h, rem = divmod(rem, 3600)
+    mi, se = divmod(rem, 60)
+    if d:
+        return '%d-%02d:%02d:%02d' % (d, h, mi, se)
+    if h:
+        return '%02d:%02d:%02d' % (h, mi, se)
+    return '%02d:%02d' % (mi, se)
+
+
+def linux_proc_rows(proc='/proc', with_cmd=False):
+    """[(pid, ppid, cpu_s, rss_kb, etime, command)] from /proc (no procps needed). Processes that end
+    mid-scan are skipped; etime and command are None unless with_cmd."""
+    tck = float(os.sysconf('SC_CLK_TCK'))
+    page_kb = os.sysconf('SC_PAGE_SIZE') // 1024
+    uptime = float(_read_text(os.path.join(proc, 'uptime')).split()[0]) if with_cmd else 0.0
+    rows = []
+    for name in os.listdir(proc):
+        if not name.isdigit():
+            continue
+        try:
+            comm, ppid, ticks, start, rss = parse_proc_stat(_read_text(os.path.join(proc, name, 'stat')))
+            etime = cmd = None
+            if with_cmd:
+                with open(os.path.join(proc, name, 'cmdline'), 'rb') as f:
+                    cmd = parse_cmdline(f.read(), comm)
+                etime = fmt_etime(uptime - start / tck)
+        except (OSError, ValueError, IndexError):
+            continue
+        rows.append((int(name), ppid, ticks / tck, rss * page_kb, etime, cmd))
+    return rows
+
+
+def process_envs(pids, proc='/proc'):
+    """{pid: {NAME: value}} for the given pids; unreadable ones are left out (never raises).
+    macOS: one `ps eww` call (the environment words follow the command; upper-case names only).
+    Linux: /proc/<pid>/environ (readable for our own processes only, like ps)."""
+    out = {}
+    if IS_LINUX:
+        for pid in pids:
+            try:
+                with open(os.path.join(proc, str(pid), 'environ'), 'rb') as f:
+                    out[pid] = parse_environ(f.read())
+            except OSError:
+                pass
+        return out
+    try:
+        txt = subprocess.run(['ps', 'eww', '-o', 'pid=,command=', '-p', ','.join(str(x) for x in pids)],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True,
+                             timeout=3).stdout
+    except Exception:
+        return out
+    for line in txt.splitlines():
+        parts = line.split()
+        if not parts or not parts[0].isdigit():
+            continue
+        out[int(parts[0])] = dict(x.split('=', 1) for x in parts[1:]
+                                  if '=' in x and x.split('=', 1)[0].isupper())
+    return out
+
+
+def parse_cpu_stat_usec(text):
+    """cgroup v2 cpu.stat text -> usage_usec. Raises ValueError when missing."""
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == 'usage_usec':
+            return int(parts[1])
+    raise ValueError('no usage_usec in cpu.stat')
+
+
+def parse_flat_keyed(text):
+    """cgroup flat-keyed file text (memory.stat) -> {key: int}."""
+    out = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            try:
+                out[parts[0]] = int(parts[1])
+            except ValueError:
+                pass
+    return out
+
+
+def cgroup_container_usage(root=None):
+    """{cgroup dir: (cpu_s, mem_kb)} for every container cgroup (v2) found under root. cpu = cpu.stat
+    usage_usec; memory = memory.current minus inactive_file (what `docker stats` shows). {} when none."""
+    root = root or os.environ.get('SLOT_CGROUP_ROOT') or '/sys/fs/cgroup'
+    out = {}
+    for pat in CGROUP_CONTAINER_GLOBS:
+        for d in glob.glob(os.path.join(root, pat)):
+            if 'conmon' in os.path.basename(d) or not os.path.isdir(d):
+                continue
+            try:
+                cpu = parse_cpu_stat_usec(_read_text(os.path.join(d, 'cpu.stat'))) / 1e6
+                mem = int(_read_text(os.path.join(d, 'memory.current')).strip())
+                try:
+                    mem -= parse_flat_keyed(_read_text(os.path.join(d, 'memory.stat'))).get('inactive_file', 0)
+                except OSError:
+                    pass
+            except (OSError, ValueError):
+                continue
+            out[d] = (cpu, max(0, mem) // 1024)
+    return out
+
+
+def shim_container_usage(stats, comm_of=None):
+    """{('pid', p): (cpu_s, rss_kb)} for the process trees under containerd-shim / conmon (cgroup v1
+    hosts, where container cgroups are not unified). stats: proc_stats()."""
+    def comm(p):
+        try:
+            return _read_text('/proc/%d/comm' % p).strip()
+        except OSError:
+            return ''
+    comm_of = comm_of or comm
+    out = {}
+    for p in stats:
+        if any(comm_of(p).startswith(c) for c in CONTAINER_SHIM_COMMS):
+            for q in tree_pids(stats, p):
+                out[('pid', q)] = (stats[q][2], stats[q][1])
+    return out
+
+
+def linux_container_usage(stats, root=None):
+    """{key: (cpu_s, mem_kb)} per container. cgroup v2 (a cgroup.controllers file at the root): the
+    container cgroups; otherwise the containerd-shim / conmon process trees. {} when none."""
+    root = root or os.environ.get('SLOT_CGROUP_ROOT') or '/sys/fs/cgroup'
+    if os.path.exists(os.path.join(root, 'cgroup.controllers')):
+        return cgroup_container_usage(root)
+    return shim_container_usage(stats)
+
+
+# --------------------------------------------------------------------------- foreign check
+
+def ps_table():
+    """[(pid, ppid, etime, command)] for every process.
+    macOS: one `ps -axww` call. Linux: /proc (linux_proc_rows)."""
+    if IS_LINUX:
+        return [(r[0], r[1], r[4], r[5]) for r in linux_proc_rows(with_cmd=True)]
+    out = subprocess.run(['ps', '-axww', '-o', 'pid=,ppid=,etime=,command='],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         universal_newlines=True, check=True).stdout
+    rows = []
+    for line in out.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        try:
+            rows.append((int(parts[0]), int(parts[1]), parts[2], parts[3]))
+        except ValueError:
+            continue
+    return rows
+
+
+SHELLS = ('sh', 'bash', 'zsh', 'dash')
+LAUNCHERS = ('npx', 'pnpm', 'yarn', 'npm', 'bunx')
+HEAVY_PROGRAMS = ('vitest', 'vitest.mjs', 'pytest', 'py.test', 'mypy', 'lint-staged', 'pre-push', 'pre_push')
+GIT_VALUE_OPTS = ('-c', '-C', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env')
+
+
+def _base(tok):
+    return os.path.basename(tok.strip('\'"'))
+
+
+def is_heavy_command(cmd, depth=0):
+    """Decide from the program and its sub-command, never from words found
+    anywhere in the command line. `git -c hook.pre-push.enabled=false fsmonitor--daemon run` (Claude
+    Code's file watcher) is not a push; `git push`, `dotnet test`, `python -m pytest`, a vitest or
+    pre-push script are heavy. A shell's `-c` string is split into its commands and each is checked."""
+    if depth > 4:
+        return False
+    toks = [t.strip('\'"') for t in cmd.split()]
+    while toks and (('=' in toks[0] and not toks[0].startswith('-') and '/' not in toks[0].split('=')[0])
+                    or toks[0] in ('env', 'exec', 'nice', 'time', 'command', 'nohup')):
+        toks = toks[1:]
+    if not toks:
+        return False
+    b = _base(toks[0])
+    rest = toks[1:]
+    if b in SHELLS:
+        if '-c' in rest:
+            body = ' '.join(rest[rest.index('-c') + 1:])
+            return any(is_heavy_command(seg, depth + 1)
+                       for seg in re.split(r'&&|\|\||[;|&()]', body) if seg.strip())
+        scripts = [t for t in rest if not t.startswith('-')]
+        return bool(scripts) and is_heavy_command(' '.join(scripts), depth + 1)
+    if b in ('node', 'deno', 'bun') or b.startswith('python'):
+        if '-m' in rest:
+            i = rest.index('-m')
+            return i + 1 < len(rest) and _base(rest[i + 1]) in HEAVY_PROGRAMS
+        args = [t for t in rest if not t.startswith('-')]
+        return bool(args) and is_heavy_command(' '.join(args), depth + 1)
+    if b in LAUNCHERS:
+        args = [t for t in rest if not t.startswith('-') and t not in ('exec', 'run', 'dlx', 'x')]
+        return bool(args) and is_heavy_command(' '.join(args), depth + 1)
+    if b in HEAVY_PROGRAMS:
+        return True
+    if b == 'playwright' or (b == 'cli.js' and 'playwright' in toks[0]):
+        return 'test' in rest
+    if b == 'dotnet':
+        subs = [t for t in rest if not t.startswith('-')]
+        return bool(subs) and subs[0] == 'test'
+    if b == 'git':
+        i = 0
+        while i < len(rest):
+            t = rest[i]
+            if t in GIT_VALUE_OPTS:
+                i += 2
+                continue
+            if t.startswith('-'):
+                i += 1
+                continue
+            return t in ('push', 'commit')
+    return False
+
+
+# --------------------------------------------------------------------------- guard classification
+# Used by the Claude Code plugin's PreToolUse guard (scripts/guard), which loads this file as a
+# module: one classifier for the foreign check and the guard. command_kind() is is_heavy_command()
+# (test runners, git push/commit, hooks) plus builds, typechecks and test scripts run through a
+# package manager, which the foreign check leaves out on purpose (it only needs the set that
+# collides with queued jobs).
+
+WRAPPER_PROGRAMS = ('env', 'exec', 'nice', 'time', 'command', 'nohup', 'timeout', 'caffeinate')
+SCRIPT_KIND = re.compile(r'^(test|tests|e2e|typecheck|type-check|check-types|tsc|build)([:_-].*)?$')
+BUILD_TOOLS = {
+    'tsc': None,                                            # any tsc run but --version / --help
+    'jest': None, 'tox': None, 'nox': None,
+    'dotnet': ('build', 'publish'),
+    'cargo': ('build', 'test', 'check', 'clippy', 'nextest'),
+    'go': ('build', 'test', 'vet'),
+    'mvn': ('test', 'verify', 'package', 'install'), 'mvnw': ('test', 'verify', 'package', 'install'),
+    'gradle': ('test', 'build', 'check'), 'gradlew': ('test', 'build', 'check'),
+    'make': ('test', 'check', 'build'),
+}
+
+
+def strip_command_prefix(toks):
+    """Drop leading VAR=value assignments and wrappers (env, nice, timeout 600, ...) of one command."""
+    while toks:
+        t = toks[0]
+        if '=' in t and not t.startswith('-') and '/' not in t.split('=')[0]:
+            toks = toks[1:]
+        elif _base(t) in WRAPPER_PROGRAMS:
+            toks = toks[1:]
+            while toks and (toks[0].startswith('-') or re.match(r'^\d+(\.\d+)?[smhd]?$', toks[0])):
+                # options and a duration (timeout 600, nice -n 5); env -u NAME takes a value
+                toks = toks[2:] if toks[0] in ('-u', '--unset') else toks[1:]
+        else:
+            break
+    return toks
+
+
+def git_subcommand(rest):
+    i = 0
+    while i < len(rest):
+        t = rest[i]
+        if t in GIT_VALUE_OPTS:
+            i += 2
+        elif t.startswith('-'):
+            i += 1
+        else:
+            return t, rest[i + 1:]
+    return None, []
+
+
+def command_kind(cmd, depth=0):
+    """Short name of the heavy job one simple command (a string) runs, or None. `git push` and
+    `git commit` with --no-verify (commit: also -n) run no hooks and are not heavy here."""
+    if depth > 4:
+        return None
+    toks = strip_command_prefix([t.strip('\'"') for t in cmd.split()])
+    if not toks:
+        return None
+    b, rest = _base(toks[0]), toks[1:]
+    if b in SHELLS:
+        if '-c' in rest:
+            body = ' '.join(rest[rest.index('-c') + 1:])
+            for seg in re.split(r'&&|\|\||[;|&()]', body):
+                k = seg.strip() and command_kind(seg, depth + 1)
+                if k:
+                    return k
+            return None
+        scripts = [t for t in rest if not t.startswith('-')]
+        return command_kind(' '.join(scripts), depth + 1) if scripts else None
+    if b == 'git':
+        sub, args = git_subcommand(rest)
+        if sub == 'push' and '--no-verify' not in args:
+            return 'git push'
+        if sub == 'commit' and '--no-verify' not in args and '-n' not in args:
+            return 'git commit'
+        return None
+    if is_heavy_command(' '.join(toks)):
+        for t in toks:
+            n = _base(t)
+            if n in HEAVY_PROGRAMS:
+                return {'vitest.mjs': 'vitest', 'py.test': 'pytest', 'pre_push': 'pre-push'}.get(n, n)
+            if n in ('playwright', 'dotnet') or (n == 'cli.js' and 'playwright' in t):
+                return '%s test' % ('dotnet' if n == 'dotnet' else 'playwright')
+        return 'test run'
+    if b in ('node', 'deno', 'bun') or b.startswith('python'):
+        args = [t for t in rest if not t.startswith('-')]
+        return command_kind(' '.join(args), depth + 1) if args else None
+    if b in LAUNCHERS:
+        args = [t for t in rest if not t.startswith('-') and t not in ('exec', 'run', 'dlx', 'x')]
+        if args and SCRIPT_KIND.match(args[0]):
+            return '%s %s' % (b, args[0])
+        return command_kind(' '.join(args), depth + 1) if args else None
+    if b in BUILD_TOOLS:
+        subs = BUILD_TOOLS[b]
+        words = [t for t in rest if not t.startswith('-')]
+        if subs is None:
+            if b == 'tsc' and any(t in rest for t in ('-v', '--version', '-h', '--help', '--init')):
+                return None
+            return 'typecheck' if b == 'tsc' else '%s run' % b
+        hit = next((w for w in words if w in subs), None)
+        if hit and (b not in ('dotnet', 'cargo', 'go') or words[0] == hit):
+            return '%s %s' % (b, hit)
+    return None
+
+
+def swap_used_mb():
+    """Swap in use (MB), None if unknown. macOS: sysctl -n vm.swapusage. Linux: SwapTotal - SwapFree
+    from /proc/meminfo."""
+    try:
+        if sys.platform == 'darwin':
+            out = subprocess.run(['sysctl', '-n', 'vm.swapusage'], stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, universal_newlines=True, timeout=3).stdout
+            m = re.search(r'used = ([0-9.]+)M', out)
+            return round(float(m.group(1))) if m else None
+        kv = parse_meminfo(_read_text('/proc/meminfo'))
+        return round((kv['SwapTotal'] - kv['SwapFree']) / 1024)
+    except Exception:
+        return None
+
+
+class JobMeter(object):
+    """Samples the job's process tree every SLOT_METER_SECONDS while it runs: peak
+    memory (RSS of the tree), peak and total CPU, plus the machine's peak load and swap, and the CPU of
+    the container VM (Testcontainers work runs there, not in the tree). Peaks go to the log; a small
+    live file in <state>/metrics/ feeds the `idle?` mark in `slot status`. Never affects the job.
+    On Linux (2026-12-11) containers run natively, so the `vm` figures are the sum over the
+    container cgroups (see _vm_sample); they are 0 when no container runs."""
+
+    VM_HINTS = ('com.apple.Virtualization.VirtualMachine', 'qemu-system', 'limactl')
+
+    def __init__(self, st, root_pid, wrapper_pid):
+        self.root = root_pid
+        self.path = os.path.join(st.dir, 'metrics', '%d.json' % wrapper_pid)
+        self.every = max(1.0, env_num('SLOT_METER_SECONDS', 5.0))
+        self.peak_rss_mb = 0
+        self.peak_cpu_pct = 0.0
+        self.cpu_by_pid = {}
+        self.peak_load = 0.0
+        self.peak_swap_mb = None
+        self.peak_vm_cpu_pct = 0.0
+        self.peak_vm_rss_mb = 0       # container VM: Testcontainers memory lives there, not in the tree
+        self._ct_prev = None          # Linux: {container key: cpu_s} at the previous sample
+        self._ct_cpu = 0.0            # Linux: container CPU seconds counted since the first sample
+        self.swap_start_mb = None
+        self.min_free_pct = None
+        self.last_busy = time.time()
+        self.samples = 0
+        self._prev = None
+        self._stop = threading.Event()
+        self._t = threading.Thread(target=self._loop, daemon=True)
+
+    def start(self):
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        except OSError:
+            pass
+        self._t.start()
+        return self
+
+    def _vm_pids(self, stats):
+        try:
+            out = subprocess.run(['ps', '-axo', 'pid=,comm='], stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, universal_newlines=True, timeout=3).stdout
+        except Exception:
+            return []
+        return [int(l.split(None, 1)[0]) for l in out.splitlines()
+                if l.split(None, 1)[1:] and any(h in l for h in self.VM_HINTS)]
+
+    def _vm_sample(self, stats):
+        """(cpu seconds counter, rss kB) of the container runtime.
+        macOS: the colima/Docker VM process (VM_HINTS) in the process table.
+        Linux: containers are not one VM process: the sum over the container cgroups (or shim trees),
+        see linux_container_usage. Containers come and go, so the counter adds each container's CPU
+        growth since the previous sample (all of it for a container that appeared since then)."""
+        if IS_LINUX:
+            try:
+                cur = linux_container_usage(stats)
+            except Exception:
+                cur = {}
+            if self._ct_prev is not None:
+                for k, (cpu, _) in cur.items():
+                    self._ct_cpu += max(0.0, cpu - self._ct_prev[k]) if k in self._ct_prev else cpu
+            self._ct_prev = dict((k, v[0]) for k, v in cur.items())
+            return self._ct_cpu, sum(v[1] for v in cur.values())
+        vmp = [p for p in self._vm_pids(stats) if p in stats]
+        return sum(stats[p][2] for p in vmp), sum(stats[p][1] for p in vmp)
+
+    def tick(self):
+        now = time.time()
+        stats = proc_stats()
+        pids = tree_pids(stats, self.root)
+        rss = sum(stats[p][1] for p in pids) / 1024.0
+        for p in pids:
+            self.cpu_by_pid[p] = max(self.cpu_by_pid.get(p, 0.0), stats[p][2])
+        tree = sum(stats[p][2] for p in pids)
+        vm, vm_rss_kb = self._vm_sample(stats)
+        self.peak_vm_rss_mb = max(self.peak_vm_rss_mb, int(vm_rss_kb / 1024.0))
+        try:
+            free = probe_mem_free_pct()
+            self.min_free_pct = free if self.min_free_pct is None else min(self.min_free_pct, free)
+        except Exception:
+            pass
+        self.peak_rss_mb = max(self.peak_rss_mb, int(rss))
+        try:
+            self.peak_load = max(self.peak_load, os.getloadavg()[0])
+        except OSError:
+            pass
+        sw = swap_used_mb()
+        if sw is not None:
+            if self.swap_start_mb is None:
+                self.swap_start_mb = sw
+            self.peak_swap_mb = sw if self.peak_swap_mb is None else max(self.peak_swap_mb, sw)
+        cpu_pct = vm_pct = None
+        if self._prev:
+            dt = max(0.1, now - self._prev[0])
+            cpu_pct = max(0.0, (tree - self._prev[1]) / dt * 100)
+            vm_pct = max(0.0, (vm - self._prev[2]) / dt * 100)
+            self.peak_cpu_pct = max(self.peak_cpu_pct, cpu_pct)
+            self.peak_vm_cpu_pct = max(self.peak_vm_cpu_pct, vm_pct)
+            if cpu_pct >= 2.0 or vm_pct >= 10.0:
+                self.last_busy = now
+        self._prev = (now, tree, vm)
+        self.samples += 1
+        try:
+            atomic_write_json(self.path, {'root': self.root, 'at': now, 'rss_mb': int(rss),
+                                          'cpu_pct': None if cpu_pct is None else round(cpu_pct, 1),
+                                          'vm_cpu_pct': None if vm_pct is None else round(vm_pct, 1),
+                                          'idle_s': round(now - self.last_busy, 1),
+                                          'swap_growth_mb': None if self.swap_start_mb is None
+                                          or self.peak_swap_mb is None
+                                          else max(0, self.peak_swap_mb - self.swap_start_mb)})
+        except OSError:
+            pass
+
+    def _loop(self):
+        while not self._stop.wait(self.every if self.samples else 1.0):
+            try:
+                self.tick()
+            except Exception:
+                pass
+
+    def stop(self):
+        self._stop.set()
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+    def summary(self):
+        if not self.samples:
+            return None
+        return {'peak_rss_mb': self.peak_rss_mb, 'peak_cpu_pct': round(self.peak_cpu_pct, 1),
+                'cpu_s': round(sum(self.cpu_by_pid.values()), 1), 'peak_load': round(self.peak_load, 2),
+                'peak_swap_mb': self.peak_swap_mb, 'peak_vm_cpu_pct': round(self.peak_vm_cpu_pct, 1),
+                'peak_vm_rss_mb': self.peak_vm_rss_mb,
+                'swap_growth_mb': None if self.swap_start_mb is None or self.peak_swap_mb is None
+                else max(0, self.peak_swap_mb - self.swap_start_mb),
+                'min_free_mem_pct': self.min_free_pct, 'samples': self.samples}
+
+
+SESSION_MAX = 20
+
+
+def session_text(v):
+    """A short session name from whatever a log row or ticket holds. slot writes a plain string, but
+    the state folder can be shared with other tools that write a session record (a dict) or a list of
+    them; a raw repr of those would stretch the status tables across the screen. Returns str or None."""
+    if v is None or v == '':
+        return None
+    if isinstance(v, str):
+        t = v
+    elif isinstance(v, dict):
+        t = v.get('name') or v.get('short') or (str(v.get('id'))[:8] if v.get('id') else None)
+    elif isinstance(v, (list, tuple)):
+        names = []
+        for x in v:
+            n = session_text(x)
+            if n and n not in names:
+                names.append(n)
+        t = '+'.join(names) if names else None
+    else:
+        t = str(v)
+    if not t:
+        return None
+    t = ' '.join(str(t).split())
+    return t if len(t) <= SESSION_MAX else t[:SESSION_MAX - 1] + '\u2026'
+
+
+def own_session():
+    """The /rename name of the Claude Code session running this wrapper (from CLAUDE_PID), else the
+    short session id, else None. Recorded in the log so `slot status` can name finished jobs."""
+    cpid = os.environ.get('CLAUDE_PID')
+    if cpid and cpid.isdigit():
+        try:
+            with open(os.path.join(os.path.expanduser('~'), '.claude', 'sessions', cpid + '.json')) as f:
+                name = json.load(f).get('name')
+            if name:
+                return name
+        except (OSError, ValueError, AttributeError):
+            pass
+    sid = os.environ.get('CLAUDE_CODE_SESSION_ID')
+    return sid[:8] if sid else None
+
+
+def recent_jobs(st, n):
+    """The last n finished jobs from the log, newest first (reads only the log's tail)."""
+    if n <= 0:
+        return []
+    try:
+        with open(st.logpath, 'rb') as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 256 * 1024))
+            lines = f.read().decode('utf-8', 'replace').splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in reversed(lines):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get('label') is not None and 'exit' in r:
+            r['session'] = session_text(r.get('session'))
+            out.append(r)
+            if len(out) >= n:
+                break
+    return out
+
+
+def read_metrics(st, wrapper_pid):
+    try:
+        with open(os.path.join(st.dir, 'metrics', '%s.json' % wrapper_pid)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def parse_cputime(t):
+    """ps TIME ([[dd-]hh:]mm:ss[.ss]) -> seconds."""
+    try:
+        days = 0
+        if '-' in t:
+            d, t = t.split('-', 1)
+            days = int(d)
+        secs = 0.0
+        for part in t.split(':'):
+            secs = secs * 60 + float(part)
+        return days * 86400 + secs
+    except ValueError:
+        return 0.0
+
+
+def proc_stats():
+    """{pid: (ppid, rss_kb, cpu_seconds)} for every process. macOS: one `ps` call. Linux: /proc."""
+    if IS_LINUX:
+        return dict((r[0], (r[1], r[3], r[2])) for r in linux_proc_rows())
+    out = subprocess.run(['ps', '-axo', 'pid=,ppid=,rss=,time='], stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, universal_newlines=True, timeout=5).stdout
+    res = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        try:
+            res[int(parts[0])] = (int(parts[1]), int(parts[2]), parse_cputime(parts[3]))
+        except ValueError:
+            continue
+    return res
+
+
+def tree_pids(stats, root):
+    kids = {}
+    for pid, (ppid, _, _) in stats.items():
+        kids.setdefault(ppid, []).append(pid)
+    out, stack = [], [root]
+    while stack:
+        x = stack.pop()
+        if x in stats and x not in out:
+            out.append(x)
+            stack.extend(kids.get(x, []))
+    return out
+
+
+def tree_cpu(stats, root):
+    return sum(stats[p][2] for p in tree_pids(stats, root))
+
+
+def active_foreign(found, gap=None):
+    """Keep only the outside processes whose process tree uses CPU (>= 5% of a core over a short
+    sample). An idle match (a parked helper, a hung shell) no longer holds the queue."""
+    if not found:
+        return found
+    gap = env_num('SLOT_FOREIGN_SAMPLE_SECONDS', 1.5) if gap is None else gap
+    try:
+        a = proc_stats()
+        t0 = time.time()
+        time.sleep(gap)
+        b = proc_stats()
+        dt = max(0.1, time.time() - t0)
+    except Exception:
+        return found   # cannot measure: keep the old behaviour
+    keep = []
+    for f in found:
+        if f[0] not in b:
+            continue   # gone
+        if (tree_cpu(b, f[0]) - tree_cpu(a, f[0])) / dt >= env_num('SLOT_FOREIGN_ACTIVE_CPU', 0.05):
+            keep.append(f)
+    return keep
+
+
+def find_foreign(rows, me, extra_roots=()):
+    """Heavy processes that are not ours. rows: (pid, ppid, etime, command)."""
+    parent = dict((r[0], r[1]) for r in rows)
+    skip = set()
+    p = me
+    while p and p not in (0, 1) and p not in skip:  # ancestors
+        skip.add(p)
+        p = parent.get(p)
+    roots = set([me]) | set(extra_roots)
+    children = {}
+    for pid, ppid, _, _ in rows:
+        children.setdefault(ppid, []).append(pid)
+    stack = list(roots)
+    while stack:  # descendants of the holder wrapper
+        x = stack.pop()
+        if x in skip and x not in roots:
+            continue
+        skip.add(x)
+        stack.extend(children.get(x, []))
+    rx = re.compile(HEAVY_PATTERN)
+    found = []
+    for pid, ppid, et, cmd in rows:
+        if pid in skip or not rx.search(cmd):
+            continue
+        if any(s in cmd for s in FOREIGN_SKIP_SUBSTRINGS):
+            continue
+        if not is_heavy_command(cmd):
+            continue
+        found.append((pid, et, cmd))
+    return found
+
+
+def holder_pids(st):
+    """PIDs of the live holder wrappers of every seat of BOTH lanes, plus parked light jobs (v4)
+    (their descendants are queue-aware)."""
+    pids = []
+    for h in [h for ln in st.lanes for _, h in read_holders(ln)] + read_parked(st):
+        try:
+            pids.append(int(h['pid']))
+        except (TypeError, ValueError):
+            pass
+    return pids
+
+
+def foreign_max_seconds():
+    """With SLOT_FOREIGN_WAIT=1, the foreign wait gives up after this many seconds and the job
+    starts anyway, like the load wait. <= 0 = wait forever (the behaviour before 2026-12-10)."""
+    return env_num('SLOT_FOREIGN_MAX_SECONDS', 300.0)
+
+
+def foreign_waited_past(st):
+    """{pid: cmd[:200]} of outside processes some job already started past, kept 6 h (so later jobs do not wait
+    for the same process again)."""
+    if st is None or not getattr(st, 'dir', None):
+        return {}
+    d = read_json(os.path.join(st.dir, 'foreign-past.json'))
+    if not isinstance(d, dict):
+        return {}
+    now = time.time()
+    return dict((k, v.get('cmd')) for k, v in d.items()
+                if isinstance(v, dict) and now - (v.get('at') or 0) < 6 * 3600)
+
+
+def remember_foreign_past(st, past):
+    try:
+        path = os.path.join(st.dir, 'foreign-past.json')
+        d = read_json(path)
+        d = d if isinstance(d, dict) else {}
+        now = time.time()
+        d = dict((k, v) for k, v in d.items() if isinstance(v, dict) and now - (v.get('at') or 0) < 6 * 3600)
+        d[str(past['pid'])] = {'cmd': past['cmd'][:200], 'at': now}
+        atomic_write_json(path, d)
+    except Exception:
+        pass
+
+
+def foreign_phase(st, deadline, on_wait=None):
+    """Wait while a heavy process runs outside the queue. Returns None when none is left, or
+    {'pid', 'cmd', 'waited_s'} when the wait gave up and the job starts past it: the
+    caller records that in the holder record, the log and its own output."""
+    last = 0.0
+    start = time.time()
+    cap = foreign_max_seconds()
+    known = foreign_waited_past(st)
+    # Default since 2026-12-10: never wait. One look; if an outside test run or push is active, the
+    # job starts beside it and that is recorded (status mark, log, job output). Every long wait we
+    # traced was a false match. SLOT_FOREIGN_WAIT=1 brings the capped wait back.
+    if os.environ.get('SLOT_FOREIGN_WAIT') != '1':
+        try:
+            found = find_foreign(ps_table(), os.getpid(), extra_roots=tuple(holder_pids(st)))
+            found = [f for f in found if known.get(str(f[0])) != f[2][:200]]
+            if found and os.environ.get('SLOT_FOREIGN_CPU_CHECK', '1') != '0':
+                found = active_foreign(found)
+        except Exception:
+            return None
+        if not found:
+            return None
+        pid, et, cmd = found[0]
+        say('BESIDE: outside process %d (%s) is running - starting anyway (not waiting)' % (pid, cmd[:140]))
+        return {'pid': pid, 'cmd': cmd[:200], 'waited_s': 0.0, 'beside': True}
+    while True:
+        try:
+            found = find_foreign(ps_table(), os.getpid(), extra_roots=tuple(holder_pids(st)))
+            # An outside process an earlier job already waited the full cap for
+            # is not waited for again by every later job.
+            found = [f for f in found if known.get(str(f[0])) != f[2][:200]]
+            if found and os.environ.get('SLOT_FOREIGN_CPU_CHECK', '1') != '0':
+                found = active_foreign(found)
+        except Exception:
+            return None  # belt and braces only: never block on a broken ps
+        if not found:
+            return None
+        now = time.time()
+        pid, et, cmd = found[0]
+        if on_wait:
+            on_wait('outside process %d (%s)' % (pid, cmd[:80]))
+        if cap > 0 and now - start >= cap:
+            say('FOREIGN: process %d (%s) still running after %s - starting anyway '
+                '(SLOT_FOREIGN_MAX_SECONDS=%d)' % (pid, cmd[:140], fmt_dur(now - start), int(cap)))
+            return {'pid': pid, 'cmd': cmd[:200], 'waited_s': round(now - start, 1)}
+        if now - last >= 60:
+            say('waiting for foreign process %d (age %s, %s)' % (pid, et, cmd[:140]))
+            last = now
+        if deadline is not None and now >= deadline:
+            raise WaitTimeout()
+        nap = 5.0
+        if deadline is not None:
+            nap = min(nap, deadline - now)
+        if cap > 0:
+            nap = min(nap, cap - (now - start))
+        time.sleep(max(0.1, nap))
+
+
+def load_phase():
+    lmax = env_num('SLOT_LOAD_MAX_SECONDS', 600.0)
+    if lmax <= 0:
+        return
+    cores = cpu_cores()
+    limit = env_num('SLOT_LOAD_LIMIT', float(cores))
+    start = time.time()
+    while True:
+        try:
+            load = os.getloadavg()[0]
+        except OSError:
+            return
+        if load < limit:
+            return
+        waited = time.time() - start
+        if waited >= lmax:
+            say('LOADED: load %.1f >= %g after %ds - proceed with capped parallelism '
+                '(e.g. --workers=2)' % (load, limit, waited))
+            return
+        say('loaded: load %.1f >= %g (cores %d), waiting' % (load, limit, cores))
+        time.sleep(30)
+
+
+# --------------------------------------------------------------------------- light gate
+
+class ProbeError(Exception):
+    pass
+
+
+def fake_value(name):
+    """Test hook: env value, or the content of the file it names (re-read at every probe)."""
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == '':
+        return None
+    raw = raw.strip()
+    if os.path.isfile(raw):
+        try:
+            with open(raw, 'r') as f:
+                return f.read().strip()
+        except OSError as e:
+            raise ProbeError('cannot read %s: %s' % (raw, e))
+    return raw
+
+
+def probe_load():
+    fake = fake_value('SLOT_FAKE_LOAD')
+    try:
+        if fake is not None:
+            if fake.lower() == 'fail':
+                raise ProbeError('simulated failure')
+            return float(fake)
+        return os.getloadavg()[0]
+    except (OSError, ValueError) as e:
+        raise ProbeError('load probe: %s' % e)
+
+
+def probe_mem_free_pct():
+    """System-wide free memory percentage (os_mem_free_pct: macOS `memory_pressure`, Linux /proc/meminfo)."""
+    fake = fake_value('SLOT_FAKE_MEM_FREE_PCT')
+    if fake is not None:
+        if fake.lower() == 'fail':
+            raise ProbeError('simulated failure')
+        try:
+            return float(fake)
+        except ValueError:
+            raise ProbeError('bad SLOT_FAKE_MEM_FREE_PCT %r' % fake)
+    return os_mem_free_pct()
+
+
+def heavy_swap_growth(st):
+    """Largest live swap growth (MB) of a running heavy job, from the job meter; None if unknown."""
+    best = None
+    try:
+        for _, h in read_holders(st.lane('heavy')):
+            m = read_metrics(st, h.get('pid')) or {}
+            g = m.get('swap_growth_mb')
+            if g is not None:
+                best = g if best is None else max(best, g)
+    except Exception:
+        return None
+    return best
+
+
+def light_gate_reason(limit, min_free, noted):
+    """None when the gate is open, else a short reason. A failing probe fails OPEN (noted once).
+    Since 2026-12-10 the gate looks at memory, not load: free memory and the running heavy job's swap
+    growth. The load test returns only with SLOT_LIGHT_LOAD_CHECK=1 (one push whose hook runs a big
+    typecheck alone drives the load average to 50-70, so load said little about room for a lint)."""
+    if os.environ.get('SLOT_LIGHT_LOAD_CHECK') == '1':
+        try:
+            load = probe_load()
+            if load >= limit:
+                return 'load %.1f >= %.1f' % (load, limit)
+        except ProbeError as e:
+            if 'load' not in noted:
+                noted.add('load')
+                say('light gate: load probe failed (%s) - failing open' % e)
+    grow_max = env_num('SLOT_LIGHT_SWAP_GROWTH_MB', 256.0)
+    g = heavy_swap_growth(State())
+    if g is not None and grow_max > 0 and g >= grow_max:
+        return 'heavy job grew swap by %d MB (>= %d)' % (g, grow_max)
+    try:
+        free = probe_mem_free_pct()
+        if free < min_free:
+            return 'memory free %g%% < %g%%' % (free, min_free)
+    except ProbeError as e:
+        if 'mem' not in noted:
+            noted.add('mem')
+            say('light gate: memory probe failed (%s) - failing open' % e)
+    return None
+
+
+# --------------------------------------------------------------------------- heavy pairing (v3)
+
+def infer_uses(cwd, explicit):
+    """(uses, source): the explicit --uses wins, else the rules file's cwd markers, else containers."""
+    if explicit in ('containers', 'host'):
+        return explicit, 'flag'
+    cwd = cwd or ''
+    markers = load_rules()['uses']
+    if any(m in cwd for m in markers['containers']):
+        return 'containers', 'cwd'
+    if any(m in cwd for m in markers['host']):
+        return 'host', 'cwd'
+    return 'containers', 'default'
+
+
+def heavy_capacity(st):
+    """(cap, source). SLOT_HEAVY_MAX env wins over the <state dir>/heavy_max file; default 1.
+    Anything unreadable or invalid fails safe to 1."""
+    raw = os.environ.get('SLOT_HEAVY_MAX')
+    src = 'env SLOT_HEAVY_MAX'
+    if raw is None or raw.strip() == '':
+        src = 'file %s' % st.heavy_max_path
+        try:
+            with open(st.heavy_max_path, 'r') as f:
+                raw = f.read()
+        except FileNotFoundError:
+            return HEAVY_MAX_DEFAULT, 'default'
+        except OSError:
+            return 1, src + ' (unreadable)'
+    try:
+        v = int(float(raw.strip()))
+    except ValueError:
+        return 1, src + ' (invalid)'
+    return max(1, min(HEAVY_MAX_LIMIT, v)), src
+
+
+def probe_mem_pressure():
+    """Memory pressure level: 1 normal, 2 warn, 4 critical (os_mem_pressure_raw: macOS sysctl, Linux
+    PSI). Raises ProbeError."""
+    fake = fake_value('SLOT_FAKE_MEM_PRESSURE')
+    raw = fake
+    if fake is not None and fake.lower() == 'fail':
+        raise ProbeError('simulated failure')
+    if raw is None:
+        raw = os_mem_pressure_raw()
+    try:
+        return int(float(raw))
+    except ValueError:
+        raise ProbeError('bad memory pressure value %r' % raw)
+
+
+MEM_LEVEL_NAMES = {1: 'normal', 2: 'warn', 4: 'critical'}
+
+
+class Occupant(object):
+    """A taken heavy seat. holder None = the lock is held but no live holder record (a wrapper
+    between flock and its holder write): unknown, never paired with."""
+
+    def __init__(self, seat, holder):
+        self.seat = seat
+        self.holder = holder
+
+    @property
+    def known(self):
+        return self.holder is not None
+
+    @property
+    def uses(self):
+        h = self.holder or {}
+        return 'host' if h.get('uses') == 'host' else 'containers'
+
+    @property
+    def batch(self):
+        return (self.holder or {}).get('class') == 'batch'
+
+    @property
+    def preflight(self):
+        return bool((self.holder or {}).get('preflight'))
+
+    @property
+    def label(self):
+        return (self.holder or {}).get('label') or '?'
+
+
+def heavy_occupants(st, ignore_seats=()):
+    occ = []
+    for seat in st.heavy.seats:
+        if seat.n in ignore_seats:
+            continue
+        if holder_lock_held(seat):
+            occ.append(Occupant(seat, read_holder(seat)))
+    return occ
+
+
+def heavy_decision(st, queue, now, ignore_seats=(), probe_cache=None):
+    """Who may take a heavy seat now. Pure read: takes no lock (the caller holds admit.lock when
+    it acts on the answer). Returns a dict:
+      running  [Occupant]   free  [Seat]   cap, cap_src
+      chosen   the ticket that may start now (or None)
+      head     queue[0] (or None)   protected  head waited > window
+      reason   why the head is not starting (None when the head is chosen / queue empty)
+      probe    {load, load_max, mem_pressure} when the probes ran."""
+    running = heavy_occupants(st, ignore_seats)
+    hold_pids = set()
+    for o in running:
+        if o.holder:
+            hold_pids.add(o.holder.get('pid'))
+    queue = [t for t in queue if t.get('pid') not in hold_pids]
+    taken = set(o.seat.n for o in running)   # ignore_seats count as free (not probed)
+    free = [s for s in st.heavy.seats if s.n not in taken]
+    cap, cap_src = heavy_capacity(st)
+    head = queue[0] if queue else None
+    window = head_protect_seconds()
+    protected = bool(head and now - (head.get('queued_at') or now) > window)
+    d = {'running': running, 'free': free, 'cap': cap, 'cap_src': cap_src, 'chosen': None,
+         'head': head, 'protected': protected, 'reason': None, 'probe': None, 'queue': queue}
+    if not queue:
+        return d
+    if not running:
+        if free:
+            d['chosen'] = head
+        else:
+            d['reason'] = 'no free seat'
+        return d
+    if len(running) >= cap or not free:
+        if cap < HEAVY_MAX_LIMIT:
+            d['reason'] = 'a heavy job is running (heavy_max=%d, %s)' % (cap, cap_src)
+        else:
+            d['reason'] = '%d heavy jobs running (max %d)' % (len(running), cap)
+        return d
+    other = running[0]
+    # global rules: they block every candidate alike
+    if any(t['_v2'] for t in queue):
+        d['reason'] = 'v1/v2-format ticket queued: no second heavy job until it drains'
+        return d
+    if not other.known:
+        d['reason'] = 'the running heavy job is not registered yet'
+        return d
+    if other.preflight:
+        d['reason'] = "the running heavy job '%s' is still in preflight" % other.label
+        return d
+    if other.batch:
+        d['reason'] = "a batch job is running ('%s'): it runs alone" % other.label
+        return d
+
+    def own_block(t):
+        if t.get('class') == 'batch':
+            return 'it is batch: it runs alone, needs an empty heavy lane'
+        if t['_uses'] == 'containers' and other.uses == 'containers':
+            return "a containers job is running ('%s')" % other.label
+        return None
+
+    candidates = [head] if protected else queue
+    pick = None
+    for t in candidates:
+        if own_block(t) is None:
+            pick = t
+            break
+    head_block = own_block(head)
+    if pick is None:
+        d['reason'] = head_block
+        if protected:
+            d['reason'] += '; head protected: waited > %s, nothing may pass it' % fmt_dur(window)
+        return d
+    # machine probes, only when someone could start (fail safe: unknown = no second job)
+    cache = probe_cache if probe_cache is not None else {}
+    if 'probe' not in cache:
+        cores = cpu_cores()
+        load_max = env_num('SLOT_PAIR_LOAD_MAX', float(cores))
+        try:
+            load = probe_load()
+        except ProbeError:
+            load = None
+        try:
+            mem = probe_mem_pressure()
+        except ProbeError:
+            mem = None
+        cache['probe'] = {'load': load, 'load_max': load_max, 'mem_pressure': mem}
+    pr = cache['probe']
+    d['probe'] = pr
+    machine = None
+    if pr['load'] is None:
+        machine = 'load probe failed (fail safe: no second heavy job)'
+    elif pr['load'] >= pr['load_max']:
+        machine = 'load %.1f >= %g' % (pr['load'], pr['load_max'])
+    elif pr['mem_pressure'] is None:
+        machine = 'memory pressure unknown (fail safe: no second heavy job)'
+    elif pr['mem_pressure'] != 1:
+        machine = 'memory pressure %s (%d)' % (
+            MEM_LEVEL_NAMES.get(pr['mem_pressure'], 'not normal'), pr['mem_pressure'])
+    if machine:
+        d['reason'] = machine if head_block is None else '%s; %s' % (head_block, machine)
+        if protected:
+            d['reason'] += '; head protected: waited > %s, nothing may pass it' % fmt_dur(window)
+        return d
+    d['chosen'] = pick
+    if pick is not head:
+        d['reason'] = head_block
+    return d
+
+
+# --------------------------------------------------------------------------- light lane (v4)
+
+def light_capacity(st):
+    """(cap, source). SLOT_LIGHT_MAX env wins over the <state dir>/light_max file; default 2.
+    Anything unreadable or invalid fails safe to 1."""
+    raw = os.environ.get('SLOT_LIGHT_MAX')
+    src = 'env SLOT_LIGHT_MAX'
+    if raw is None or raw.strip() == '':
+        src = 'file %s' % st.light_max_path
+        try:
+            with open(st.light_max_path, 'r') as f:
+                raw = f.read()
+        except FileNotFoundError:
+            return LIGHT_MAX_DEFAULT, 'default'
+        except OSError:
+            return 1, src + ' (unreadable)'
+    try:
+        v = int(float(raw.strip()))
+    except ValueError:
+        return 1, src + ' (invalid)'
+    return max(1, min(LIGHT_MAX_DEFAULT, v)), src
+
+
+def parked_path(st, token):
+    return os.path.join(st.parkdir, '%s.parked.json' % token)
+
+
+def read_parked(st):
+    """Live parked light holder records (v4): a light job whose seat is released."""
+    try:
+        names = os.listdir(st.parkdir)
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        if not n.endswith('.parked.json'):
+            continue
+        h = read_json(os.path.join(st.parkdir, n))
+        if isinstance(h, dict) and pid_alive(h.get('pid')):
+            out.append(h)
+    return out
+
+
+def live_park_requests(st, token=None, prune=True):
+    """Live park requests: [(token, path, record)]. A request is live while its owner holds the
+    flock on it (same liveness proof as tickets). Dead ones are pruned."""
+    try:
+        names = os.listdir(st.parkdir)
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        if not n.endswith('.req'):
+            continue
+        tok = n.split('.', 1)[0]
+        if token is not None and tok != token:
+            continue
+        path = os.path.join(st.parkdir, n)
+        rec = read_json(path)
+        pid = rec.get('pid') if isinstance(rec, dict) else None
+        if pid is None:
+            try:
+                pid = int(n.split('.')[1])
+            except (IndexError, ValueError):
+                pid = None
+        dead = ticket_dead(path, pid)
+        if dead is None:
+            continue
+        if dead:
+            if prune:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            continue
+        out.append((tok, path, rec if isinstance(rec, dict) else {}))
+    return out
+
+
+def request_park(st, label):
+    """Called by a `slot run` that is about to queue (not re-entrant). If a light holder wrapper
+    (seated or parked) is one of our ancestors, leave a park request for it, flocked by us for
+    our whole life. Returns (fd, path, parent_label) or None. Never raises: parking is an
+    optimisation, a failure here only means the light seat stays held (the v3 behaviour)."""
+    try:
+        cands = {}
+        for _, h in read_holders(st.light):
+            cands[h.get('pid')] = h
+        for h in read_parked(st):
+            cands[h.get('pid')] = h
+        cands = dict((int(k), v) for k, v in cands.items() if isinstance(k, int) and v.get('token'))
+        if not cands:
+            return None
+        parent = dict((r[0], r[1]) for r in ps_table())
+        p = parent.get(os.getpid())
+        seen = set()
+        h = None
+        while p and p not in (0, 1) and p not in seen:
+            seen.add(p)
+            if p in cands:
+                h = cands[p]
+                break
+            p = parent.get(p)
+        if h is None:
+            return None
+        if not os.path.isdir(st.parkdir):
+            os.makedirs(st.parkdir, 0o700, exist_ok=True)
+        tmp = os.path.join(st.parkdir, '.tmp-%d-%s' % (os.getpid(), uuid.uuid4().hex[:8]))
+        path = os.path.join(st.parkdir, '%s.%d.req' % (h['token'], os.getpid()))
+        fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            os.write(fd, json.dumps({'pid': os.getpid(), 'label': label, 'token': h['token'],
+                                     'at': time.time()}).encode('utf-8'))
+            os.rename(tmp, path)
+        except BaseException:
+            os.close(fd)
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return fd, path, h.get('label')
+    except Exception as e:
+        say('note: could not leave a light-seat park request (%s: %s); continuing' % (
+            type(e).__name__, e))
+        return None
+
+
+def light_occupants(st, ignore_seats=()):
+    occ = []
+    for seat in st.light.seats:
+        if seat.n in ignore_seats:
+            continue
+        if holder_lock_held(seat):
+            occ.append(Occupant(seat, read_holder(seat)))
+    return occ
+
+
+def light_decision(st, queue, ignore_seats=()):
+    """Which light tickets may take a light seat now (the gate aside). Pure read. Returns a dict:
+      running [Occupant]  free [Seat] (allowed and free, seat order)  cap, cap_src
+      old     a pre-v4 ticket is queued (then only seat 1 is used)
+      queue   the live queue minus tickets of current holders
+      eligible  the first len(free-and-allowed) tickets of the queue
+      reason  why the head may not start (None when it may)."""
+    running = light_occupants(st, ignore_seats)
+    hold_pids = set(o.holder.get('pid') for o in running if o.holder)
+    queue = [t for t in queue if t.get('pid') not in hold_pids]
+    cap, cap_src = light_capacity(st)
+    old = any(t['_old'] for t in queue)
+    eff = 1 if old else cap
+    taken = set(o.seat.n for o in running)
+    free = [s for s in st.light.seats[:eff] if s.n not in taken]
+    n = max(0, min(len(free), eff - len(running)))
+    d = {'running': running, 'free': free, 'cap': cap, 'cap_src': cap_src, 'old': old,
+         'queue': queue, 'eligible': queue[:n], 'reason': None}
+    if queue and n == 0:
+        if old and len(running) >= 1 and cap > 1:
+            d['reason'] = ('old-format (pre-v4) light ticket queued: second light seat off until '
+                           'it drains')
+        elif cap < LIGHT_MAX_DEFAULT:
+            d['reason'] = 'a light job is running (light_max=%d, %s)' % (cap, cap_src)
+        else:
+            d['reason'] = '%d light jobs running (max %d)' % (len(running), cap)
+    return d
+
+
+class LightGate(object):
+    """The light admission gate, checked by an eligible ticket BEFORE it takes a seat (v4).
+    The give-up timer counts from the ticket's queue time."""
+
+    def __init__(self, queued_at):
+        self.lmax = env_num('SLOT_LOAD_MAX_SECONDS', 600.0)
+        cores = cpu_cores()
+        self.limit = env_num('SLOT_LIGHT_LOAD_MAX', float(cores))
+        self.min_free = env_num('SLOT_LIGHT_MEM_FREE_PCT', 15.0)
+        self.poll = max(0.05, env_num('SLOT_LIGHT_GATE_POLL', 5.0))
+        self.start = queued_at
+        self.checked = None
+        self.reason = None
+        self.last_msg = None
+        self.noted = set()
+        self.gated_since = None
+        self.loaded = False
+
+    @property
+    def off(self):
+        return self.lmax <= 0
+
+    def open(self, now):
+        if self.off or self.loaded:
+            return True
+        if self.checked is None or now - self.checked >= self.poll:
+            self.reason = light_gate_reason(self.limit, self.min_free, self.noted)
+            self.checked = time.time()
+        if self.reason is None:
+            return True
+        if self.gated_since is None:
+            self.gated_since = now
+        if now - self.start >= self.lmax:
+            say('LOADED: light lane gate still closed (%s) after %ds - proceeding' % (
+                self.reason, now - self.start))
+            self.loaded = True
+            return True
+        if self.last_msg is None or now - self.last_msg >= 60:
+            say('light lane gated: %s' % self.reason)
+            self.last_msg = now
+        return False
+
+    def nap(self, now):
+        return max(0.05, min(self.poll, self.start + self.lmax - now))
+
+    def waited(self, now):
+        return 0.0 if self.gated_since is None else max(0.0, now - self.gated_since)
+
+
+def light_try_acquire(st, admit_fd, ticket_path, on_acquire):
+    """One admission attempt under admit-light.lock. Returns (seat, fd), None (not our turn or a
+    race lost) or False (admit-light.lock busy)."""
+    lane = st.light
+    if not try_flock(admit_fd, fcntl.LOCK_EX | fcntl.LOCK_NB):
+        return False
+    try:
+        d = light_decision(st, read_queue(lane))
+        if ticket_path not in [t['_path'] for t in d['eligible']] or not d['free']:
+            return None
+        seat = d['free'][0]
+        fd = os.open(seat.lockpath, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if try_flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB):
+                # re-check with our seat ignored: a v1-v3 waiter may have changed the picture
+                d2 = light_decision(st, read_queue(lane), ignore_seats=(seat.n,))
+                if ticket_path in [t['_path'] for t in d2['eligible']] and \
+                        seat.n in [s.n for s in d2['free']]:
+                    on_acquire(seat, d2)       # under admit-light.lock
+                    return seat, fd
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        except BaseException:
+            os.close(fd)
+            raise
+        os.close(fd)
+        return None
+    finally:
+        fcntl.flock(admit_fd, fcntl.LOCK_UN)
+
+
+def wait_turn_light(st, ticket_path, deadline, on_acquire, gate):
+    """v4 light lane: block until this ticket holds a light seat. The gate is evaluated (outside
+    any lock) only by an eligible ticket, and a gated ticket holds NO seat. Returns (seat, fd)."""
+    lane = st.light
+    admit_fd = os.open(st.light_admitpath, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        last_msg = None
+        while True:
+            now = time.time()
+            queue = read_queue(lane)
+            if not any(t['_path'] == ticket_path for t in queue):
+                raise RuntimeError('own ticket vanished from queue')
+            d = light_decision(st, queue)
+            ids = [t['_path'] for t in d['queue']]
+            pos = ids.index(ticket_path) if ticket_path in ids else len(ids)
+            eligible = ticket_path in [t['_path'] for t in d['eligible']]
+            gated = False
+            if eligible:
+                if gate is None or gate.open(now):
+                    got = light_try_acquire(st, admit_fd, ticket_path, on_acquire)
+                    if got:
+                        return got
+                    if got is False:            # admit-light.lock busy: retry soon
+                        time.sleep(random.uniform(0.02, 0.1))
+                        continue
+                else:
+                    gated = True
+            now = time.time()
+            if not eligible and (last_msg is None or now - last_msg >= 60):
+                hs = sorted((h for _, h in read_holders(lane)),
+                            key=lambda h: h.get('started_at') or now)
+                behind = ''
+                if hs:
+                    behind = ' behind ' + ' and '.join("'%s' running %s" % (
+                        h.get('label'), fmt_dur(now - (h.get('started_at') or now))) for h in hs)
+                why = (' (waiting: %s)' % d['reason']) if d['reason'] and pos == 0 else ''
+                say('queued #%d (%d ahead) [light lane]%s%s' % (pos + 1, pos, behind, why))
+                last_msg = now
+            if deadline is not None and now >= deadline:
+                raise WaitTimeout()
+            interval = random.uniform(0.3, 0.8) if pos < 2 else random.uniform(1.0, 3.0)
+            if gated:
+                interval = min(interval, gate.nap(now))
+            if deadline is not None:
+                interval = max(0.05, min(interval, deadline - now))
+            time.sleep(interval)
+    finally:
+        os.close(admit_fd)
+
+
+class Parker(object):
+    """Run-phase side of the seat release (v4), used by a seated light holder wrapper while its
+    child runs. tick() is called every SLOT_PARK_POLL seconds; it never raises (a failure
+    disables parking for this job and keeps the seat state consistent)."""
+
+    def __init__(self, st, job):
+        self.st = st
+        self.job = job          # dict: holder, token, seat, lock_fd (mutated here)
+        self.parked = False
+        self.parked_at = None
+        self.parked_s = 0.0
+        self.released_n = 0
+        self.resume_path = None
+        self.resume_fd = None
+        self.admit_fd = None
+        self.broken = False
+
+    def tick(self):
+        if self.broken:
+            return
+        try:
+            reqs = live_park_requests(self.st, self.job['token'])
+            if reqs and not self.parked:
+                self.park(reqs)
+            elif reqs and self.parked and self.resume_path:
+                self.drop_resume()               # a new request came while we were re-seating
+            elif not reqs and self.parked:
+                self.reseat()
+        except Exception as e:
+            self.broken = True
+            say('note: light seat release disabled for this job (%s: %s)' % (type(e).__name__, e))
+
+    def park(self, reqs):
+        j = self.job
+        rec = dict(j['holder'])
+        rec.update({'parked': True, 'parked_at': time.time(), 'seat_was': j['seat'].n,
+                    'parked_by': [r.get('label') for _, _, r in reqs]})
+        atomic_write_json(parked_path(self.st, j['token']), rec)   # SLOT_HELD stays valid
+        h = read_json(j['seat'].holderpath)
+        if isinstance(h, dict) and h.get('token') == j['token']:
+            try:
+                os.unlink(j['seat'].holderpath)
+            except OSError:
+                pass
+        os.close(j['lock_fd'])                                      # releases the seat
+        j['lock_fd'] = None
+        self.parked = True
+        self.parked_at = time.time()
+        self.released_n += 1
+        say("light seat %d released while '%s' waits on slot" % (
+            j['seat'].n, ', '.join(str(r.get('label')) for _, _, r in reqs)))
+
+    def reseat(self):
+        j = self.job
+        if self.resume_path is None:
+            qa = j['holder'].get('queued_at') or time.time()
+            self.resume_path, self.resume_fd = make_ticket(self.st.light, {
+                'label': j['holder'].get('label'), 'class': j['holder'].get('class'),
+                'cwd': j['holder'].get('cwd'), 'pid': os.getpid(), 'queued_at': qa,
+                'est': None, 'weight': 'light', 'urgent': True, 'resume': True,
+                'uses': j['holder'].get('uses'), 'uses_src': j['holder'].get('uses_src'),
+                'v': SLOT_VERSION}, seq_ns=int(qa * 1e9))
+        if self.admit_fd is None:
+            self.admit_fd = os.open(self.st.light_admitpath, os.O_RDWR | os.O_CREAT, 0o600)
+
+        def on_acquire(seat, d):
+            now = time.time()
+            self.parked_s += now - self.parked_at
+            rec = dict(j['holder'])
+            rec.update({'seat': seat.n, 'parked_s': round(self.parked_s, 3), 'preflight': False})
+            j['holder'] = rec
+            atomic_write_json(seat.holderpath, rec)
+            self.drop_resume()
+            try:
+                os.unlink(parked_path(self.st, j['token']))
+            except OSError:
+                pass
+
+        got = light_try_acquire(self.st, self.admit_fd, self.resume_path, on_acquire)
+        if got:
+            j['seat'], j['lock_fd'] = got
+            self.parked = False
+            self.parked_at = None
+            say("light seat %d taken back" % j['seat'].n)
+
+    def drop_resume(self):
+        if self.resume_path:
+            try:
+                os.unlink(self.resume_path)
+            except OSError:
+                pass
+            self.resume_path = None
+        if self.resume_fd is not None:
+            try:
+                os.close(self.resume_fd)
+            except OSError:
+                pass
+            self.resume_fd = None
+
+    def close(self):
+        """End of the job: drop a pending resume ticket and the parked record."""
+        if self.parked and self.parked_at is not None:
+            self.parked_s += time.time() - self.parked_at
+            self.parked_at = None
+        self.drop_resume()
+        try:
+            os.unlink(parked_path(self.st, self.job['token']))
+        except OSError:
+            pass
+        if self.admit_fd is not None:
+            try:
+                os.close(self.admit_fd)
+            except OSError:
+                pass
+            self.admit_fd = None
+
+
+def ticket_brief(t):
+    if not t:
+        return None
+    return {'label': t.get('label'), 'pid': t.get('pid'), 'uses': t.get('_uses'),
+            'class': t.get('class')}
+
+
+# --------------------------------------------------------------------------- run
+
+class Ctl(object):
+    phase = 'wait'     # wait | spawn | run | done
+    pending = None
+    child_pgid = None
+
+
+CTL = Ctl()
+
+
+def on_signal(signum, frame):
+    CTL.pending = signum
+    if CTL.phase == 'wait':
+        raise Interrupted(signum)
+    if CTL.phase == 'run' and CTL.child_pgid:
+        try:
+            os.killpg(CTL.child_pgid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
+def default_label(cmd):
+    return '%s %s' % (os.path.basename(os.getcwd()), ' '.join(cmd[:3]))
+
+
+def resolve_exec(cmd):
+    """Return (code, msg): 0 if cmd[0] looks runnable."""
+    prog = cmd[0]
+    if '/' in prog:
+        path = prog
+        if not os.path.exists(path):
+            return 127, 'command not found: %s' % prog
+        if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+            return 126, 'command not executable: %s' % prog
+        return 0, ''
+    if shutil.which(prog) is None:
+        return 127, 'command not found: %s' % prog
+    return 0, ''
+
+
+def nested_ok(st):
+    """SLOT_HELD matches the live holder token of EITHER lane."""
+    held = os.environ.get('SLOT_HELD')
+    if not held or ':' not in held:
+        return False
+    h, token = held.split(':', 1)
+    if h != st.hash:
+        return False
+    for ln in st.lanes:
+        for _, holder in read_holders(ln):
+            if holder.get('token') == token:
+                return True
+    for holder in read_parked(st):          # v4: a parked light job stays re-entrant
+        if holder.get('token') == token:
+            return True
+    return False
+
+
+def try_flock(fd, flags):
+    try:
+        fcntl.flock(fd, flags)
+        return True
+    except OSError as e:
+        if is_lock_error(e):
+            return False
+        raise
+
+
+def wait_turn_heavy(st, ticket_path, deadline, on_acquire):
+    """v3 heavy lane: block until this ticket holds a heavy seat. Every decision happens under
+    admit.lock, so two v3 waiters never decide at once; a v1/v2 waiter can still take seat 1
+    on its own (it only ever does so as head of the queue), which the post-acquire re-check
+    catches. on_acquire(seat, decision) runs while admit.lock is still held (it writes the
+    holder record and drops the ticket). Returns (seat, seat lock fd)."""
+    lane = st.heavy
+    admit_fd = os.open(st.admitpath, os.O_RDWR | os.O_CREAT, 0o600)
+    seat_fd = None
+    try:
+        last_msg = None
+        while True:
+            now = time.time()
+            pos = None
+            reason = None
+            if try_flock(admit_fd, fcntl.LOCK_EX | fcntl.LOCK_NB):
+                try:
+                    queue = read_queue(lane)
+                    if not any(t['_path'] == ticket_path for t in queue):
+                        raise RuntimeError('own ticket vanished from queue')
+                    cache = {}
+                    d = heavy_decision(st, queue, now, probe_cache=cache)
+                    ids = [t['_path'] for t in d['queue']]
+                    pos = ids.index(ticket_path) if ticket_path in ids else len(ids)
+                    reason = d['reason']
+                    if d['chosen'] is not None and d['chosen']['_path'] == ticket_path and d['free']:
+                        seat = d['free'][0]
+                        fd = os.open(seat.lockpath, os.O_RDWR | os.O_CREAT, 0o600)
+                        if try_flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB):
+                            # re-check with our seat ignored: same occupants, still chosen
+                            d2 = heavy_decision(st, read_queue(lane), time.time(),
+                                                ignore_seats=(seat.n,), probe_cache=cache)
+                            same = (sorted(o.seat.n for o in d2['running'])
+                                    == sorted(o.seat.n for o in d['running']))
+                            if same and d2['chosen'] is not None and \
+                                    d2['chosen']['_path'] == ticket_path:
+                                seat_fd = fd
+                                d2['passed'] = [t['_path'] for t in d2['queue']].index(ticket_path)
+                                on_acquire(seat, d2)
+                                return seat, fd
+                            fcntl.flock(fd, fcntl.LOCK_UN)
+                        os.close(fd)
+                finally:
+                    fcntl.flock(admit_fd, fcntl.LOCK_UN)
+            now = time.time()
+            if pos is not None and (last_msg is None or now - last_msg >= 60):
+                hs = sorted((h for _, h in read_holders(lane)),
+                            key=lambda h: h.get('started_at') or now)
+                behind = ''
+                if hs:
+                    behind = ' behind ' + ' and '.join("'%s' running %s" % (
+                        h.get('label'), fmt_dur(now - (h.get('started_at') or now))) for h in hs)
+                why = (' (waiting: %s)' % reason) if reason else ''
+                say('queued #%d (%d ahead)%s%s' % (pos + 1, pos, behind, why))
+                last_msg = now
+            if deadline is not None and now >= deadline:
+                raise WaitTimeout()
+            if pos is None:
+                interval = random.uniform(0.05, 0.2)   # admit.lock busy: retry soon
+            elif pos < 3:
+                interval = random.uniform(1.0, 2.0)
+            else:
+                interval = random.uniform(2.0, 5.0)
+            if deadline is not None:
+                interval = max(0.05, min(interval, deadline - now))
+            time.sleep(interval)
+    except BaseException:
+        if seat_fd is not None:
+            os.close(seat_fd)
+        raise
+    finally:
+        os.close(admit_fd)
+
+
+def heavy_partners(st, my_token, my_pid, started_at, ended_at):
+    """Labels of the heavy jobs that ran at the same time as [started_at, ended_at]: finished
+    ones from the log tail, still-running ones from the other seats' holder records."""
+    labels = []
+    try:
+        with open(st.logpath, 'rb') as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 262144))
+            tail = f.read().decode('utf-8', 'replace').splitlines()
+    except OSError:
+        tail = []
+    for line in tail:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict) or r.get('weight') == 'light' or r.get('lane') == 'light':
+            continue
+        if r.get('pid') == my_pid:
+            continue
+        s, e = r.get('started_at'), r.get('ended_at')
+        if not isinstance(s, (int, float)) or not isinstance(e, (int, float)):
+            continue
+        if s < ended_at and e > started_at:
+            labels.append(r.get('label'))
+    for _, h in read_holders(st.heavy):
+        if h.get('token') == my_token or h.get('preflight'):
+            continue
+        s = h.get('started_at')
+        if isinstance(s, (int, float)) and s < ended_at:
+            labels.append(h.get('label'))
+    return labels
+
+
+def append_log(st, rec):
+    line = (json.dumps(rec) + '\n').encode('utf-8')
+    fd = os.open(st.logpath, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, line)  # single O_APPEND write: concurrent writers never interleave
+    finally:
+        os.close(fd)
+
+
+# --------------------------------------------------------------------------- user rules file
+# Team- or machine-specific rules live in a small JSON file, never in this code (see RULES FILE in
+# --help): $SLOT_RULES, else ${XDG_CONFIG_HOME:-~/.config}/slot/rules.json. A missing file means no
+# extra rules. A malformed file prints one warning on stderr and adds no rules; it never stops a job.
+
+RULES_EMPTY = {'uses': {'host': (), 'containers': ()}, 'auto_light': (), 'refuse': ()}
+_rules_cache = {}
+_rules_warned = set()
+
+
+def rules_path():
+    p = os.environ.get('SLOT_RULES')
+    if p:
+        return os.path.expanduser(p)
+    base = os.environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
+    return os.path.join(base, 'slot', 'rules.json')
+
+
+def _rule_words(v, where):
+    if not isinstance(v, list) or not v or not all(isinstance(x, str) and x for x in v):
+        raise ValueError('%s must be a non-empty list of non-empty strings' % where)
+    return tuple(v)
+
+
+def parse_rules(obj):
+    """Validated rules (the RULES_EMPTY shape) from the parsed JSON. Raises ValueError with a short
+    reason. Keys starting with `_` or `$` are comments and ignored; any other unknown key is an
+    error, so a typo never silently disables a rule."""
+    def keys(d, allowed, where):
+        if not isinstance(d, dict):
+            raise ValueError('%s must be an object' % where)
+        bad = [k for k in d if k not in allowed and not k.startswith(('_', '$'))]
+        if bad:
+            raise ValueError('unknown key %r in %s' % (bad[0], where))
+    keys(obj, ('uses', 'auto_light', 'refuse'), 'the top level')
+    out = {'uses': {'host': (), 'containers': ()}, 'auto_light': [], 'refuse': []}
+    uses = obj.get('uses', {})
+    keys(uses, ('host', 'containers'), '"uses"')
+    for k in ('host', 'containers'):
+        if k in uses:
+            out['uses'][k] = _rule_words(uses[k], '"uses.%s"' % k)
+    for name, allowed, need in (('auto_light', ('argv', 'cwd', 'kind'), ('argv',)),
+                                ('refuse', ('argv', 'message'), ('argv', 'message'))):
+        rules = obj.get(name, [])
+        if not isinstance(rules, list):
+            raise ValueError('"%s" must be a list' % name)
+        for i, r in enumerate(rules):
+            where = '"%s[%d]"' % (name, i)
+            keys(r, allowed, where)
+            for k in need:
+                if k not in r:
+                    raise ValueError('%s needs "%s"' % (where, k))
+            rule = {'argv': _rule_words(r['argv'], where + '.argv')}
+            for k in ('cwd', 'kind', 'message'):
+                if k in r:
+                    if not isinstance(r[k], str) or not r[k]:
+                        raise ValueError('%s.%s must be a non-empty string' % (where, k))
+                    rule[k] = r[k]
+            if name == 'auto_light':
+                rule.setdefault('kind', ' '.join(rule['argv']))
+            out[name].append(rule)
+    out['auto_light'] = tuple(out['auto_light'])
+    out['refuse'] = tuple(out['refuse'])
+    return out
+
+
+def load_rules():
+    """The rules in effect: RULES_EMPTY when there is no file; re-read when the file changes."""
+    path = rules_path()
+    try:
+        info = os.stat(path)
+    except OSError:
+        return RULES_EMPTY
+    key = (path, info.st_mtime_ns, info.st_size)
+    if key not in _rules_cache:
+        try:
+            with open(path, 'r') as f:
+                rules = parse_rules(json.load(f))
+        except (OSError, ValueError) as e:
+            if path not in _rules_warned:
+                _rules_warned.add(path)
+                say('rules file %s ignored (%s); running with the built-in rules only' % (path, e))
+            rules = RULES_EMPTY
+        _rules_cache.clear()
+        _rules_cache[key] = rules
+    return _rules_cache[key]
+
+
+def rule_auto_light_kind(toks, cwd):
+    """The `kind` of the first `auto_light` rule that matches one simple command (a token list), else
+    None. argv[0] must equal the program's base name; every later word of the rule must be among the
+    first len(argv) arguments, so ["git", "push"] also matches `git -q push` but not
+    `git -C dir push`. `cwd`, when set, must be a substring of the job's working directory."""
+    for rule in load_rules()['auto_light']:
+        want = rule['argv']
+        if os.path.basename(toks[0]) != want[0]:
+            continue
+        window = toks[1:len(want) + 1]
+        if all(w in window for w in want[1:]) and rule.get('cwd', '') in (cwd or ''):
+            return rule['kind']
+    return None
+
+
+# --------------------------------------------------------------------------- pre-queue refusal, automatic light lane, run-time prediction
+
+TRIVIAL_PROGRAMS = {'cd', 'echo', 'true', 'export', 'pwd', 'ls', 'set', 'printf', ':'}
+
+
+def shell_segments(cmd):
+    """The simple commands of a job: argv itself, or the pieces of an `sh -c` body split on
+    && || ; | &. Each piece is a token list with env assignments and `env` dropped."""
+    args = list(cmd)
+    if len(args) >= 3 and os.path.basename(args[0]) in ('sh', 'bash', 'zsh') and args[1] in ('-c', '-lc', '-ec'):
+        body = args[2]
+        parts = re.split(r'&&|\|\||;|\||&|\n', body)
+        segs = []
+        for part in parts:
+            try:
+                segs.append(shlex.split(part.strip().strip('()')))
+            except ValueError:
+                return None
+        args_list = segs
+    else:
+        args_list = [args]
+    out = []
+    for toks in args_list:
+        toks = [t for t in toks]
+        while toks and (toks[0] == 'env' or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', toks[0])):
+            toks = toks[1:]
+        if toks:
+            out.append(toks)
+    return out
+
+
+def refuse_before_queue(cmd):
+    """The rules file's message when the command matches one of its `refuse` rules (a command that
+    would fail at once, so it should not wait in line first), else None. A rule's argv[0] is matched
+    against the base name of the FIRST word of the command line that has that base name (so
+    `scripts/deploy.sh` matches "deploy.sh"); every later word of the rule must appear after it in the
+    same simple command (pieces split at ; & |)."""
+    rules = load_rules()['refuse']
+    if not rules:
+        return None
+    pieces = [[t.strip('\'"') for t in piece.split()] for piece in re.split(r'[;&|]', ' '.join(cmd))]
+    for rule in rules:
+        want = rule['argv']
+        hit = next(((toks, i) for toks in pieces for i, t in enumerate(toks)
+                    if os.path.basename(t) == want[0]), None)
+        if hit and all(w in hit[0][hit[1] + 1:] for w in want[1:]):
+            return rule['message']
+    return None
+
+
+def is_single_test_file_vitest(toks):
+    i = 0
+    if toks[0] in ('yarn', 'npx', 'pnpm', 'bunx'):
+        i = 1
+    if i >= len(toks) or os.path.basename(toks[i]) not in ('vitest', 'vitest.mjs'):
+        return False
+    rest = toks[i + 1:]
+    if not rest or rest[0] != 'run':
+        return False
+    # Up to 3 explicit test files (measured 6-20 s, <= ~1 GB); folders and
+    # whole-suite runs stay heavy.
+    pos = [t for t in rest[1:] if not t.startswith('-')]
+    return 1 <= len(pos) <= 3 and all(re.search(r'\.(test|spec)\.[cm]?[jt]sx?$', x) for x in pos)
+
+
+def auto_light_reason(cmd, cwd):
+    """Why this job is a measured short kind, or None. Every simple command of the job must
+    be light or trivial."""
+    segs = shell_segments(cmd)
+    if not segs:
+        return None
+    kinds = []
+    for toks in segs:
+        prog = os.path.basename(toks[0])
+        if prog in TRIVIAL_PROGRAMS:
+            continue
+        if prog == 'yarn' and (len(toks) == 1 or toks[1] == 'install'):
+            kinds.append('yarn install')
+        elif is_single_test_file_vitest(toks):
+            kinds.append('vitest on 1-3 test files')
+        else:
+            kind = rule_auto_light_kind(toks, cwd)
+            if not kind:
+                return None
+            kinds.append(kind)
+    return ' + '.join(sorted(set(kinds))) if kinds else None
+
+
+def predict_run_s(st, label, cwd):
+    """Median run time of the same kind of job (label without ids + repo) in recent history."""
+    try:
+        kind = (job_kind(label), job_repo(cwd))
+        runs = [awake_val(r, 'run') for r in recent_jobs(st, 4000)
+                if r.get('run_s') is not None and r.get('exit') == 0
+                and (job_kind(r.get('label')), job_repo(r.get('cwd'))) == kind]
+        if len(runs) >= 3:
+            runs.sort()
+            return round(runs[len(runs) // 2], 1)
+    except Exception:
+        pass
+    return None
+
+
+# --------------------------------------------------------------------------- sleep-aware timing and keep-awake (2026-12-10)
+
+def awake_since(wall0, mono0, wall1=None, mono1=None):
+    """(awake_s, asleep_s) between two (wall, monotonic) readings. time.monotonic() stops while the
+    machine sleeps on macOS (mach_absolute_time) and Linux (CLOCK_MONOTONIC, suspend); the wall
+    clock does not, so the difference is time asleep."""
+    wall1 = time.time() if wall1 is None else wall1
+    mono1 = time.monotonic() if mono1 is None else mono1
+    wall = max(0.0, wall1 - wall0)
+    if mono0 is None:
+        return wall, 0.0
+    awake = max(0.0, min(wall, mono1 - mono0))
+    return awake, wall - awake
+
+
+def keep_awake_cmd(platform, pid, which=None, systemd_booted=None):
+    """argv that holds the machine awake while `pid` runs, or None. macOS: caffeinate -i
+    (idle sleep; a closed lid still sleeps). Linux: systemd-inhibit around a pid watcher, only when
+    systemd runs (/run/systemd/system, the sd_booted() test); none in a container or on a non-systemd
+    distribution, where the job simply runs without an inhibitor."""
+    which = which or shutil.which
+    if platform == 'darwin' and which('caffeinate'):
+        return ['caffeinate', '-i', '-w', str(pid)]
+    if platform.startswith('linux') and which('systemd-inhibit') and (
+            os.path.isdir('/run/systemd/system') if systemd_booted is None else systemd_booted):
+        return ['systemd-inhibit', '--what=idle:sleep', '--who=slot', '--why=slot job running',
+                '--mode=block', 'sh', '-c', 'while kill -0 "$1" 2>/dev/null; do sleep 5; done',
+                'sh', str(pid)]
+    return None
+
+
+def start_keep_awake(pid):
+    if os.environ.get('SLOT_KEEP_AWAKE', '1') == '0':
+        return None, None
+    argv = keep_awake_cmd(sys.platform, pid)
+    if not argv:
+        return None, None
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        return p, argv[0]
+    except Exception:
+        return None, None
+
+
+def stop_keep_awake(p):
+    if p is None:
+        return
+    try:
+        if p.poll() is None:
+            p.terminate()          # exact child we started, never by pattern
+            p.wait(timeout=5)
+    except Exception:
+        pass
+
+
+def keep_awake_failed(p):
+    """Linux only: True when systemd-inhibit exited non-zero (no logind/D-Bus, or polkit refused the
+    sleep lock), so the job ran WITHOUT an inhibitor and the log must not claim one. Call after
+    stop_keep_awake. The macOS record is unchanged (always False there)."""
+    if p is None or not IS_LINUX:
+        return False
+    rc = p.poll()
+    return rc is not None and rc > 0
+
+
+def cmd_run(args):
+    cmd = args.cmd
+    if not cmd:
+        print('slot run: missing command (use: slot run [opts] -- CMD [ARGS...])', file=sys.stderr)
+        return 2
+    st = State()
+    code, msg = resolve_exec(cmd)
+    if code:
+        say(msg)
+        return code
+
+    if nested_ok(st):  # re-entrant call from inside a current holder's job (either lane)
+        try:
+            os.execvp(cmd[0], cmd)
+        except FileNotFoundError:
+            say('command not found: %s' % cmd[0])
+            return 127
+        except PermissionError:
+            say('command not executable: %s' % cmd[0])
+            return 126
+        except OSError as e:
+            say('exec failed: %s' % e)
+            return EXIT_INTERNAL
+
+    label = args.label or default_label(cmd)
+    cls = args.cls
+    weight = args.weight
+    urgent = bool(args.urgent)
+    # Refuse what would fail at once (user rules file), before it waits in line.
+    bad = refuse_before_queue(cmd)
+    if bad:
+        say('NOT QUEUED: %s' % bad)
+        return 2
+    if args.precheck:
+        try:
+            pc = subprocess.run(['/bin/sh', '-c', args.precheck], stdin=subprocess.DEVNULL, timeout=120)
+            prc = pc.returncode
+        except subprocess.TimeoutExpired:
+            prc = 124
+        if prc != 0:
+            say('NOT QUEUED: precheck %r failed (exit %d); the command was not run' % (args.precheck, prc))
+            return prc if 0 < prc < 128 else 1
+    # Measured short kinds go to the light lane on their own (built-ins + user rules file).
+    weight_src = 'caller'
+    if weight == 'heavy' and not args.no_auto_lane and os.environ.get('SLOT_AUTO_LIGHT', '1') != '0':
+        why = auto_light_reason(cmd, os.getcwd())
+        if why:
+            weight = 'light'
+            weight_src = 'auto: %s' % why
+            say('lane: light (automatic: %s)' % why)
+    lane = st.lane(weight)
+    # Predicted run time for shortest-first ordering in the heavy lane
+    pred_s = args.est if args.est else (None if lane.light else predict_run_s(st, label, os.getcwd()))
+    uses, uses_src = infer_uses(os.getcwd(), args.uses)
+    queued_at = time.time()
+    queued_mono = time.monotonic()
+    deadline = (queued_at + args.max_wait) if args.max_wait is not None else None
+
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, on_signal)
+
+    ticket_path = ticket_fd = lock_fd = None
+    token = None
+    holder = None
+    seat = lane.seats[0]
+    meta = {}            # v3 facts known at start: heavy_max, passed, paired_with at start
+    exit_code = EXIT_INTERNAL
+    park = None          # v4: our park request on an ancestor light holder (fd, path, label)
+    job = None           # v4: light run-phase state shared with the Parker
+    parker = None
+    try:
+        try:
+            st.ensure()
+            park = request_park(st, label)
+            ticket_path, ticket_fd = make_ticket(lane, {
+                'label': label, 'class': cls, 'cwd': os.getcwd(), 'pid': os.getpid(),
+                'queued_at': queued_at, 'est': args.est, 'weight': weight, 'urgent': urgent,
+                'uses': uses, 'uses_src': uses_src, 'v': SLOT_VERSION, 'pred_s': pred_s,
+                'weight_src': weight_src, 'queued_mono': queued_mono})
+
+            def new_holder(seat_n):
+                return {'token': uuid.uuid4().hex, 'pid': os.getpid(), 'label': label,
+                        'class': cls, 'cwd': os.getcwd(), 'cmd': shlex.join(cmd)[:500],
+                        'started_at': time.time(), 'preflight': True, 'queued_at': queued_at,
+                        'weight': weight, 'urgent': urgent, 'lane': lane.name,
+                        'uses': uses, 'uses_src': uses_src, 'seat': seat_n, 'v': SLOT_VERSION}
+
+            def drop_ticket():
+                nonlocal ticket_path, ticket_fd
+                try:
+                    os.unlink(ticket_path)
+                except OSError:
+                    pass
+                os.close(ticket_fd)
+                ticket_path = ticket_fd = None
+
+            if lane.light:
+                gate = LightGate(queued_at)
+
+                def on_acquire_light(got_seat, d):
+                    nonlocal holder, token, seat
+                    seat = got_seat
+                    holder = new_holder(got_seat.n)
+                    token = holder['token']
+                    meta['light_max'] = d['cap']
+                    meta['gate_wait_s'] = round(gate.waited(time.time()), 3)
+                    atomic_write_json(seat.holderpath, holder)  # under admit-light.lock
+                    drop_ticket()
+
+                seat, lock_fd = wait_turn_light(st, ticket_path, deadline, on_acquire_light, gate)
+            else:
+                def on_acquire(got_seat, d):
+                    nonlocal holder, token, seat
+                    seat = got_seat
+                    holder = new_holder(got_seat.n)
+                    token = holder['token']
+                    meta['heavy_max'] = d['cap']
+                    meta['passed'] = d.get('passed', 0)
+                    meta['seat_at'] = time.time()
+                    atomic_write_json(seat.holderpath, holder)  # under admit.lock
+                    drop_ticket()
+
+                seat, lock_fd = wait_turn_heavy(st, ticket_path, deadline, on_acquire)
+            if not lane.light:        # v4: the light gate ran before the seat was taken
+                if os.environ.get('SLOT_SKIP_FOREIGN_CHECK') != '1':
+                    def note_wait(text):
+                        if holder.get('waiting_on') != text:
+                            holder['waiting_on'] = text
+                            try:
+                                atomic_write_json(seat.holderpath, holder)
+                            except OSError:
+                                pass
+                    t0 = time.time()
+                    past = foreign_phase(st, deadline, on_wait=note_wait)
+                    meta['foreign_wait_s'] = round(time.time() - t0, 3)
+                    if past:
+                        meta['started_past_foreign'] = past
+                        holder['started_past_foreign'] = past
+                        remember_foreign_past(st, past)
+                # No load wait by default (since 2026-12-10, for any seat count): the 1-min load
+                # average mostly measures the job that just ended (macOS counts runnable threads; one
+                # push with a big typecheck reads 50-70), and waiting on it held the seat empty in
+                # 30 s steps (5-8 h a week). A second heavy seat is admitted on memory, not load.
+                # SLOT_HEAVY_LOAD_CHECK=1 brings the old wait back.
+                t0 = time.time()
+                if os.environ.get('SLOT_HEAVY_LOAD_CHECK') == '1':
+                    load_phase()
+                meta['load_wait_s'] = round(time.time() - t0, 3)
+        except Interrupted as e:
+            return 128 + e.sig
+        except WaitTimeout:
+            return EXIT_TIMEOUT
+        except Exception as e:
+            say('internal error before command start (command NOT run): %s: %s'
+                % (type(e).__name__, e))
+            return EXIT_INTERNAL
+
+        CTL.phase = 'spawn'
+        started_at = time.time()
+        started_mono = time.monotonic()
+        say("running '%s' (waited %s)" % (label, fmt_dur(started_at - queued_at)))
+        holder['started_at'] = started_at
+        holder['started_mono'] = started_mono
+        holder['preflight'] = False
+        holder.pop('waiting_on', None)
+        try:
+            atomic_write_json(seat.holderpath, holder)
+        except OSError:
+            pass
+        env = dict(os.environ)
+        env['SLOT_HELD'] = '%s:%s' % (st.hash, token)
+        try:
+            proc = subprocess.Popen(cmd, env=env, start_new_session=True)
+        except FileNotFoundError:
+            say('command not found: %s' % cmd[0])
+            return 127
+        except PermissionError:
+            say('command not executable: %s' % cmd[0])
+            return 126
+        except Exception as e:
+            say('failed to start command: %s' % e)
+            return EXIT_INTERNAL
+        CTL.child_pgid = proc.pid  # start_new_session: pgid == pid
+        CTL.phase = 'run'
+        awake_proc, kept_awake = start_keep_awake(proc.pid)
+        meter = None
+        if os.environ.get('SLOT_METER', '1') != '0':
+            try:
+                meter = JobMeter(st, proc.pid, os.getpid()).start()
+            except Exception:
+                meter = None
+        if CTL.pending:
+            on_signal(CTL.pending, None)
+        first_seat = seat.n
+        if lane.light:
+            # v4: while the child runs, release the seat when a descendant queues on slot
+            job = {'holder': holder, 'token': token, 'seat': seat, 'lock_fd': lock_fd}
+            lock_fd = None                   # owned by `job` from now on
+            parker = Parker(st, job)
+            poll = max(0.05, env_num('SLOT_PARK_POLL', 1.0))
+            while True:
+                try:
+                    rc = proc.wait(timeout=poll)
+                    break
+                except subprocess.TimeoutExpired:
+                    parker.tick()
+            parker.close()
+        else:
+            rc = proc.wait()
+        CTL.phase = 'done'
+        ended_at = time.time()
+        ended_mono = time.monotonic()
+        stop_keep_awake(awake_proc)
+        if keep_awake_failed(awake_proc):
+            kept_awake = None
+        if meter:
+            meter.stop()
+        if CTL.pending:
+            exit_code = 128 + CTL.pending
+        elif rc < 0:
+            exit_code = 128 - rc
+        else:
+            exit_code = rc
+        parked_s = parker.parked_s if parker else 0.0
+        overrun = bool(lane.light and (ended_at - started_at - parked_s) > light_max_seconds())
+        try:
+            rec = {
+                'ts': datetime.now().astimezone().isoformat(timespec='seconds'),
+                'label': label, 'class': cls, 'cwd': os.getcwd(), 'pid': os.getpid(),
+                'queued_at': round(queued_at, 3), 'started_at': round(started_at, 3),
+                'ended_at': round(ended_at, 3), 'wait_s': round(started_at - queued_at, 3),
+                'run_s': round(ended_at - started_at, 3), 'exit': exit_code,
+                'cmd': shlex.join(cmd)[:200],
+                'weight': weight, 'urgent': urgent, 'lane': lane.name, 'overrun': overrun,
+                'v': SLOT_VERSION, 'uses': uses, 'uses_src': uses_src, 'seat': first_seat,
+                'light_parent': park[2] if park else None,
+                'started_past_foreign': meta.get('started_past_foreign'),
+                'seat_at': round(meta['seat_at'], 3) if meta.get('seat_at') else None,
+                'foreign_wait_s': meta.get('foreign_wait_s'), 'load_wait_s': meta.get('load_wait_s'),
+                'weight_src': weight_src, 'pred_s': pred_s,
+                'wait_asleep_s': round(awake_since(queued_at, queued_mono, started_at, started_mono)[1], 1),
+                'run_asleep_s': round(awake_since(started_at, started_mono, ended_at, ended_mono)[1], 1),
+                'kept_awake': kept_awake,
+                'meter': meter.summary() if meter else None,
+                'session': own_session()}
+            if lane.light:
+                rec.update({'light_seat': first_seat, 'light_max': meta.get('light_max'),
+                            'gate_wait_s': meta.get('gate_wait_s', 0.0),
+                            'seat_released': bool(parker and parker.released_n),
+                            'released_n': parker.released_n if parker else 0,
+                            'parked_s': round(parked_s, 3)})
+            if not lane.light:
+                try:
+                    partners = heavy_partners(st, token, os.getpid(), started_at, ended_at)
+                except Exception:
+                    partners = []
+                rec.update({'heavy_max': meta.get('heavy_max'), 'passed': meta.get('passed', 0),
+                            'paired_with': partners, 'alongside': bool(partners)})
+            append_log(st, rec)
+        except OSError:
+            pass
+        return exit_code
+    finally:
+        CTL.phase = 'done'
+        if job is not None:
+            seat, lock_fd = job['seat'], job['lock_fd']
+        if parker is not None:
+            try:
+                parker.close()
+            except Exception:
+                pass
+        if park:
+            try:
+                os.unlink(park[1])
+            except OSError:
+                pass
+            try:
+                os.close(park[0])
+            except OSError:
+                pass
+        if ticket_path:
+            try:
+                os.unlink(ticket_path)
+            except OSError:
+                pass
+        if ticket_fd is not None:
+            try:
+                os.close(ticket_fd)
+            except OSError:
+                pass
+        if token:
+            h = read_json(seat.holderpath)
+            if isinstance(h, dict) and h.get('token') == token:
+                try:
+                    os.unlink(seat.holderpath)
+                except OSError:
+                    pass
+        if lock_fd is not None:
+            try:
+                os.close(lock_fd)  # releases the flock
+            except OSError:
+                pass
+
+
+# --------------------------------------------------------------------------- status / log
+
+def light_max_seconds():
+    return env_num('SLOT_LIGHT_MAX_SECONDS', 180.0)
+
+
+def holder_view(lane, seat, h, now):
+    """Status view of one live holder record + its flag (overdue (heavy) / overrun (light))."""
+    age = awake_since(h.get('started_at') or now, h.get('started_mono'))[0]
+    pre = bool(h.get('preflight'))
+    if lane.light:
+        flagged = (not pre) and age - (h.get('parked_s') or 0) > light_max_seconds()
+    else:
+        flagged = age > env_num('SLOT_OVERDUE_SECONDS', 5400.0)
+    view = {
+        'token': h.get('token'), 'pid': h.get('pid'), 'label': h.get('label'),
+        'class': h.get('class'), 'cwd': h.get('cwd'), 'cmd': h.get('cmd'),
+        'started_at': h.get('started_at'), 'age_s': round(age, 1), 'preflight': pre,
+        'weight': h.get('weight') or 'heavy', 'urgent': bool(h.get('urgent')),
+        'lane': lane.name, 'overrun': bool(lane.light and flagged),
+        'started_past_foreign': h.get('started_past_foreign'),
+        'waiting_on': h.get('waiting_on')}
+    if not lane.light:
+        view.update({'uses': 'host' if h.get('uses') == 'host' else 'containers',
+                     'uses_src': h.get('uses_src') or ('v2' if 'uses' not in h else None),
+                     'seat': seat.n, 'overdue': bool(flagged)})
+    else:
+        view.update({'seat': seat.n if seat is not None else None,
+                     'parked_s': h.get('parked_s') or 0, 'v': h.get('v')})
+    return view, flagged
+
+
+def queue_view(lane, queue, now):
+    qout = []
+    for i, t in enumerate(queue):
+        q = {
+            'position': i + 1, 'class': t.get('class'), 'promoted': t['_promoted'],
+            'label': t.get('label'), 'pid': t.get('pid'), 'cwd': t.get('cwd'),
+            'est': t.get('est'), 'pred_s': t.get('pred_s'), 'weight_src': t.get('weight_src'),
+            'queued_at': t.get('queued_at'),
+            'weight': t.get('weight') or 'heavy', 'urgent': t['_urgent'],
+            'waited_s': round(awake_since(t.get('queued_at') or now, t.get('queued_mono'))[0], 1)}
+        if not lane.light:
+            q.update({'uses': t['_uses'], 'uses_src': t.get('uses_src') or ('v2' if t['_v2'] else None),
+                      'v2_ticket': t['_v2'], 'jumped_urgent': t['_jumped']})
+        else:
+            q.update({'resume': t['_resume'], 'old_ticket': t['_old']})
+        qout.append(q)
+    return qout
+
+
+def light_status(st, now):
+    """Light lane view (v4: two seats, parked jobs, the head's waiting reason)."""
+    lane = st.light
+    exists = os.path.isdir(st.dir)
+    queue = read_queue(lane, prune=True) if exists and os.path.isdir(lane.queue) else []
+    d = light_decision(st, queue) if exists else {
+        'running': [], 'free': list(lane.seats), 'cap': light_capacity(st)[0],
+        'cap_src': light_capacity(st)[1], 'old': False, 'queue': [], 'eligible': [],
+        'reason': None}
+    holders = []
+    unknown = []
+    overrun = False
+    for o in d['running']:
+        if o.holder:
+            v, fl = holder_view(lane, o.seat, o.holder, now)
+            holders.append(v)
+            overrun = overrun or fl
+        else:
+            unknown.append(o.seat.n)
+    holders.sort(key=lambda v: v.get('started_at') or now)
+    parked = []
+    for h in (read_parked(st) if exists else []):
+        v, _ = holder_view(lane, None, h, now)
+        v.update({'parked_at': h.get('parked_at'), 'parked_for_s': round(
+            now - (h.get('parked_at') or now), 1), 'seat_was': h.get('seat_was'),
+            'parked_by': h.get('parked_by') or []})
+        parked.append(v)
+    waiting = None
+    if d['queue']:
+        head = d['queue'][0]
+        if d['eligible'] and d['eligible'][0] is head:
+            if head['_resume'] or env_num('SLOT_LOAD_MAX_SECONDS', 600.0) <= 0:
+                waiting = 'head starts at its next poll'
+            else:
+                cores = cpu_cores()
+                reason = light_gate_reason(env_num('SLOT_LIGHT_LOAD_MAX', float(cores)),
+                                           env_num('SLOT_LIGHT_MEM_FREE_PCT', 15.0), set(['load', 'mem']))
+                waiting = ('light lane gated: %s (no seat held)' % reason) if reason else \
+                    'head starts at its next poll'
+        else:
+            waiting = d['reason'] or 'waiting'
+    return {'holder': holders[0] if holders else None, 'queue': queue_view(lane, d['queue'], now),
+            'overrun': overrun, 'holders': holders, 'light_max': d['cap'],
+            'light_max_src': d['cap_src'], 'running': len(d['running']),
+            'unregistered_seats': unknown, 'parked': parked, 'waiting': waiting}
+
+
+def heavy_status(st, now):
+    lane = st.heavy
+    exists = os.path.isdir(st.dir)
+    queue = read_queue(lane, prune=True) if exists and os.path.isdir(lane.queue) else []
+    d = heavy_decision(st, queue, now) if exists else {
+        'running': [], 'free': list(lane.seats), 'cap': heavy_capacity(st)[0],
+        'cap_src': heavy_capacity(st)[1], 'chosen': None, 'head': None, 'protected': False,
+        'reason': None, 'probe': None, 'queue': []}
+    holders = []
+    unknown = []
+    overdue = False
+    for o in d['running']:
+        if o.holder:
+            v, fl = holder_view(lane, o.seat, o.holder, now)
+            holders.append(v)
+            overdue = overdue or fl
+        else:
+            unknown.append(o.seat.n)
+    holders.sort(key=lambda v: v.get('started_at') or now)
+    qout = queue_view(lane, d['queue'], now)
+    if not qout:
+        waiting = None
+    elif d['chosen'] is not None and d['chosen'] is d['head']:
+        waiting = 'head starts at its next poll'
+    else:
+        waiting = d['reason'] or 'waiting'
+        if d['protected'] and 'head protected' not in waiting:
+            waiting += '; head protected: waited > %s, nothing may pass it' % fmt_dur(
+                head_protect_seconds())
+    passing = None
+    if d['chosen'] is not None and d['chosen'] is not d['head']:
+        passing = ticket_brief(d['chosen'])
+        passing['position'] = [t['_path'] for t in d['queue']].index(d['chosen']['_path']) + 1
+    return {'holder': holders[0] if holders else None, 'holders': holders, 'queue': qout,
+            'overdue': overdue, 'heavy_max': d['cap'], 'heavy_max_src': d['cap_src'],
+            'running': len(d['running']), 'unregistered_seats': unknown, 'waiting': waiting,
+            'head_protected': d['protected'], 'passing': passing, 'probe': d['probe']}
+
+
+# Session tags in `slot status` (2026-12-09): one colour per session, stable across refreshes (picked from
+# a hash of the name). Off unless stdout is a terminal or --color is given; NO_COLOR and --no-color win.
+SESSION_COLOURS = ['94', '92', '93', '95', '96', '91', '34', '32', '33', '35', '36']   # 16-colour codes: watch -c renders them
+STATUS_COLOR = False
+STATUS_EVERY = None
+
+
+def tag(session):
+    session = session_text(session)
+    if not session:
+        return ''
+    if not STATUS_COLOR:
+        return '[%s] ' % session
+    c = SESSION_COLOURS[int(hashlib.sha1(session.encode('utf-8')).hexdigest(), 16) % len(SESSION_COLOURS)]
+    return '\033[1;%sm[%s]\033[0m ' % (c, session)
+
+
+def session_names_for(pids):
+    """{pid: session name} for slot wrapper PIDs, so `slot status` shows which session holds or waits for
+    a seat. Each Claude Code session puts CLAUDE_PID in the environment of its shell commands, so
+    a wrapper inherits it; ~/.claude/sessions/<CLAUDE_PID>.json holds the session's /rename name. One
+    `ps eww` for all PIDs (Linux: /proc/<pid>/environ, see process_envs); read-only; anything unreadable is left out (never raises)."""
+    out = {}
+    pids = sorted({int(x) for x in pids if isinstance(x, int) or (isinstance(x, str) and x.isdigit())})
+    if not pids:
+        return out
+    sess_dir = os.path.join(os.path.expanduser('~'), '.claude', 'sessions')
+    for pid, env in sorted(process_envs(pids).items()):
+        cpid, sid = env.get('CLAUDE_PID'), env.get('CLAUDE_CODE_SESSION_ID')
+        name = None
+        if cpid and cpid.isdigit():
+            try:
+                with open(os.path.join(sess_dir, cpid + '.json')) as f:
+                    name = json.load(f).get('name')
+            except (OSError, ValueError, AttributeError):
+                name = None
+        if name or sid:
+            out[pid] = name or sid[:8]
+    return out
+
+
+def build_status(st):
+    now = time.time()
+    hv = heavy_status(st, now)
+    lv = light_status(st, now)
+    for lane in (hv, lv):
+        for h in (lane.get('holders') or []):
+            if h and h.get('pid') and not h.get('preflight'):
+                h['metrics'] = read_metrics(st, h['pid'])
+    try:
+        items = []
+        for lane in (hv, lv):
+            items += [h for h in (lane.get('holders') or ([lane['holder']] if lane.get('holder') else [])) if h]
+            items += list(lane.get('queue') or [])
+            items += list(lane.get('parked') or [])
+        names = session_names_for([x.get('pid') for x in items])
+        for x in items:
+            x['session'] = session_text(names.get(x.get('pid'))) if isinstance(x.get('pid'), int) else \
+                session_text(names.get(int(x['pid']))) if str(x.get('pid') or '').isdigit() else None
+    except Exception:
+        pass
+    return {'holder': hv['holder'], 'queue': hv['queue'], 'overdue': hv['overdue'],
+            'state_dir': st.dir,
+            'lanes': {'heavy': hv, 'light': lv}}
+
+
+def print_holder(lane, h, data, prefix, name):
+    light_pre = 'starting' if (h.get('v') or 0) >= LIGHT_V else 'gate wait (pre-v4 holder)'
+    flag = '  [preflight: %s]' % (light_pre if lane == 'light' else 'foreign/load wait') \
+        if h['preflight'] else ''
+    cls = h['class'] + (', urgent' if h['urgent'] else '')
+    extra = ''
+    if lane == 'heavy':
+        extra = ' uses=%s%s seat %s' % (h['uses'], ' (v2 holder)' if h.get('uses_src') == 'v2' else '',
+                                        h['seat'])
+    elif h.get('seat'):
+        extra = ' seat %s' % h['seat']
+    sess = tag(h.get('session'))
+    print("%s%s: %s'%s' [%s] pid %s running %s%s%s" % (
+        prefix, name, sess, h['label'], cls, h['pid'], fmt_dur(h['age_s']), extra, flag))
+    print('        cwd %s' % h['cwd'])
+    print('        cmd %s' % h['cmd'])
+    if h.get('started_past_foreign'):
+        spf = h['started_past_foreign']
+        print('        STARTED PAST FOREIGN: process %s still ran after %s (%s)' % (
+            spf.get('pid'), fmt_dur(spf.get('waited_s') or 0), (spf.get('cmd') or '?')[:140]))
+    if lane == 'heavy' and h.get('overdue'):
+        print('        OVERDUE: running %s, over SLOT_OVERDUE_SECONDS=%d (nothing is killed)' % (
+            fmt_dur(h['age_s']), env_num('SLOT_OVERDUE_SECONDS', 5400.0, int)))
+    if lane == 'light' and h.get('overrun'):
+        print('        LIGHT-OVERRUN: running %s, over SLOT_LIGHT_MAX_SECONDS=%d (nothing is '
+              'killed; label it --weight heavy next time)' % (
+                  fmt_dur(h['age_s']), int(light_max_seconds())))
+
+
+def print_lane(lane, data, prefix):
+    hs = data.get('holders')
+    if hs is None:
+        hs = [data['holder']] if data['holder'] else []
+    for i, h in enumerate(hs):
+        print_holder(lane, h, data, prefix, 'holder' if i == 0 else 'holder %d' % (i + 1))
+    for n in data.get('unregistered_seats') or []:
+        print('%sholder (seat %d): lock held, no holder record yet' % (prefix, n))
+    for p in data.get('parked') or []:
+        print("%sparked: %s'%s' pid %s, seat %s released %s ago while %s waits on slot" % (
+            prefix, tag(p.get('session')), p['label'], p['pid'],
+            p.get('seat_was'), fmt_dur(p['parked_for_s']),
+            ', '.join("'%s'" % x for x in p.get('parked_by') or []) or 'a child'))
+    if not hs and not data.get('unregistered_seats'):
+        print('%sholder: none (idle)' % prefix)
+    if data['queue']:
+        print('%squeue: %d waiting' % (prefix, len(data['queue'])))
+        for q in data['queue']:
+            est = ('est %ds' % q['est']) if q['est'] is not None else 'est -'
+            promo = ' (promoted)' if q['promoted'] else ''
+            urg = ' URGENT' if q['urgent'] else ''
+            uses = ''
+            if lane == 'heavy':
+                uses = ' uses=%s%s' % (q['uses'], ' (v2 ticket)' if q['v2_ticket'] else '')
+            else:
+                uses = (' RESUME' if q.get('resume') else '') + (
+                    ' (pre-v4 ticket)' if q.get('old_ticket') else '')
+            sess = tag(q.get('session'))
+            print("  #%d %s%-5s%s%s%s '%s' waited %s %s cwd %s" % (
+                q['position'], sess, q['class'], promo, urg, uses, q['label'], fmt_dur(q['waited_s']),
+                est, q['cwd']))
+    else:
+        print('%squeue: empty' % prefix)
+    if lane == 'heavy':
+        if data.get('waiting'):
+            print('waiting: %s' % data['waiting'])
+        if data.get('passing'):
+            p = data['passing']
+            print("passing: #%d '%s' (uses=%s) may start ahead of the head now" % (
+                p['position'], p['label'], p['uses']))
+        pr = data.get('probe')
+        cap = 'heavy max %d (%s)' % (data['heavy_max'], data['heavy_max_src'])
+        if pr:
+            load = 'load ?' if pr['load'] is None else 'load %.1f/%g' % (pr['load'], pr['load_max'])
+            mem = 'memory ?' if pr['mem_pressure'] is None else 'memory %s' % MEM_LEVEL_NAMES.get(
+                pr['mem_pressure'], str(pr['mem_pressure']))
+            cap += ', %s, %s' % (load, mem)
+        print('heavy lane: %d running, %s' % (data['running'], cap))
+    elif 'light_max' in data:
+        if data.get('waiting'):
+            print('light waiting: %s' % data['waiting'])
+        print('light lane: %d running, light max %d (%s), %d parked' % (
+            data['running'], data['light_max'], data['light_max_src'], len(data['parked'])))
+
+
+# Readable status (2026-12-10): one header line, lined-up
+# columns, short paths, plain-word reasons, more colour. The previous text layout is `--verbose`
+# (or SLOT_STATUS_VERBOSE=1, for scripts and tests that read it); `--json` is unchanged.
+LIGHT_LOOKING = re.compile(r'\b(lint|eslint|ruff|black|mypy|gitleaks)\b', re.I)
+DOTTED_PREFIX = re.compile(r'^(?:[A-Z]{2,}\.){2,}')
+
+
+def c(code, text):
+    return '\033[%sm%s\033[0m' % (code, text) if STATUS_COLOR and code else text
+
+
+def short_dur(s):
+    if s is None:
+        return '?'
+    s = int(max(0, s))
+    if s < 60:
+        return '%ds' % s
+    if s < 3600:
+        return '%dm' % (s // 60) if s % 60 == 0 or s >= 600 else '%dm%02d' % (s // 60, s % 60)
+    return '%dh%02dm' % (s // 3600, (s % 3600) // 60)
+
+
+def short_where(cwd):
+    parts = [x for x in str(cwd or '').rstrip('/').split('/') if x]
+    return '/'.join(DOTTED_PREFIX.sub('', x) for x in parts[-2:]) or '-'
+
+
+def waited_colour(s):
+    return '91' if s >= 600 else '93' if s >= 300 else ''
+
+
+def session_cell(session, width):
+    session = session_text(session)
+    txt = '[%s]' % session if session else '-'
+    pad = ' ' * max(0, width - len(txt))
+    if not session or not STATUS_COLOR:
+        return txt + pad
+    code = SESSION_COLOURS[int(hashlib.sha1(session.encode('utf-8')).hexdigest(), 16) % len(SESSION_COLOURS)]
+    return c('1;' + code, txt) + pad
+
+
+def fit(text, width):
+    text = str(text)
+    return text if len(text) <= width else text[:max(1, width - 1)] + '…'
+
+
+def plain_reason(data):
+    r = data.get('waiting') or ''
+    r = re.sub(r'; head protected: waited > [^;]*', '', r)
+    r = re.sub(r'\s*\((?:heavy_max|light max|file)[^)]*\)', '', r).strip()
+    if data.get('head_protected'):
+        r = (r + '; ' if r else '') + '#1 has waited over %s, so nothing may jump ahead of it' % \
+            short_dur(head_protect_seconds())
+    return r
+
+
+def print_table(rows, heads, aligns):
+    """rows: lists of (visible_text, colour_code) cells. Pads on visible text, then colours."""
+    widths = [max([len(h) for h in [heads[i]]] + [len(r[i][0]) for r in rows]) for i in range(len(heads))]
+    if heads:
+        print('  ' + c('2', '  '.join((h.ljust if aligns[i] == 'l' else h.rjust)(widths[i])
+                                      for i, h in enumerate(heads)).rstrip()))
+    for r in rows:
+        cells = []
+        for i, (txt, code) in enumerate(r):
+            pad = ' ' * (widths[i] - len(txt))
+            if code == 'session':
+                cells.append(session_cell(txt[1:-1] if txt.startswith('[') else None, widths[i]))
+            else:
+                cells.append(c(code, txt) + pad if aligns[i] == 'l' else pad + c(code, txt))
+        print('  ' + '  '.join(cells).rstrip())
+
+
+def print_readable(data):
+    hv, lv = data['lanes']['heavy'], data['lanes']['light']
+    width = shutil.get_terminal_size((200, 40)).columns
+    label_w = 46 if width >= 140 else 30
+
+    def lane_state(running, cap):
+        if running >= cap:
+            return c('93', '%d/%d busy' % (running, cap))
+        return c('92', '%d/%d free' % (running, cap)) if running == 0 else c('96', '%d/%d' % (running, cap))
+    head = [c('1', 'slot'), time.strftime('%a %H:%M'),
+            c('1;35', 'heavy') + ' ' + lane_state(hv['running'], hv['heavy_max'])]
+    if 'light_max' in lv:
+        head.append(c('1;36', 'light') + ' ' + lane_state(lv['running'], lv['light_max']))
+    pr = hv.get('probe')
+    if pr and pr.get('load') is not None:
+        hot = pr['load'] > pr['load_max']
+        head.append(c('91' if hot else '2', 'load %.1f/%g' % (pr['load'], pr['load_max'])))
+    if pr and pr.get('mem_pressure') is not None and pr['mem_pressure'] > 1:
+        head.append(c('91', 'memory %s' % MEM_LEVEL_NAMES.get(pr['mem_pressure'], pr['mem_pressure'])))
+    print(' · '.join(head))
+
+    # RUNNING: every seated holder, both lanes
+    rows = []
+    for lane, d, code in (('heavy', hv, '35'), ('light', lv, '36')):
+        hs = d.get('holders')
+        if hs is None:
+            hs = [d['holder']] if d.get('holder') else []
+        for h in hs:
+            marks = []
+            if h.get('preflight'):
+                if h['age_s'] >= env_num('SLOT_STUCK_SECONDS', 60.0):
+                    marks.append(('NOT STARTED after %s: waiting on %s' % (
+                        short_dur(h['age_s']), h.get('waiting_on') or 'load/memory check'), '1;91'))
+                else:
+                    marks.append(('starting' if lane == 'light' else 'checking before it starts', '2'))
+            else:
+                mt = h.get('metrics') or {}
+                if (mt.get('idle_s') or 0) >= env_num('SLOT_IDLE_SECONDS', 300.0):
+                    marks.append(('idle? no CPU for %s' % short_dur(mt['idle_s']), '93'))
+            if h.get('urgent'):
+                marks.append(('URGENT', '1;91'))
+            if lane == 'heavy' and h.get('overdue'):
+                marks.append(('OVERDUE', '1;91'))
+            if lane == 'light' and h.get('overrun'):
+                marks.append(('OVERRUN: label it heavy', '1;91'))
+            if lane == 'heavy' and LIGHT_LOOKING.search(h.get('label') or ''):
+                marks.append(('light?', '93'))
+            spf = h.get('started_past_foreign')
+            if spf:
+                marks.append(('running beside outside process %s (%s)' % (
+                    spf.get('pid'), fit(spf.get('cmd') or '?', 40)), '93'))
+            uses = h.get('uses') if lane == 'heavy' else ''
+            rows.append([(lane, code), ('[%s]' % session_text(h['session']) if session_text(h.get('session')) else '-', 'session'),
+                         (fit(h['label'], label_w), '1'), (short_dur(h['age_s']), ''),
+                         (uses or '', '34' if uses == 'containers' else ''),
+                         (short_where(h.get('cwd')), '2'),
+                         (' '.join(m for m, _ in marks), marks[0][1] if marks else '')])
+        for n in d.get('unregistered_seats') or []:
+            rows.append([(lane, code), ('-', ''), ('seat %d: lock held, no holder record yet' % n, '2'),
+                         ('', ''), ('', ''), ('', ''), ('', '')])
+    print()
+    if rows:
+        print(c('1', 'RUNNING'))
+        print_table(rows, ['lane', 'session', 'job', 'running', 'uses', 'where', ''],
+                    ['l', 'l', 'l', 'r', 'l', 'l', 'l'])
+    else:
+        print(c('1', 'RUNNING') + c('2', ' · nothing'))
+
+    for p in lv.get('parked') or []:
+        print('  ' + c('2', 'parked ') + session_cell(p.get('session'), 0) + " '%s' released its light seat "
+              '%s ago while %s waits' % (p['label'], short_dur(p['parked_for_s']),
+                                          ', '.join("'%s'" % x for x in p.get('parked_by') or []) or 'a child'))
+
+    for lane, d, code in (('heavy', hv, '1;35'), ('light', lv, '1;36')):
+        q = d.get('queue') or []
+        print()
+        if not q:
+            print(c(code, '%s QUEUE' % lane.upper()) + c('2', ' · empty'))
+            continue
+        why = plain_reason(d)
+        print(c(code, '%s QUEUE' % lane.upper()) + ' · %d waiting' % len(q) +
+              (c('2', ' · ') + c('93' if d.get('head_protected') else '2', why) if why else ''))
+        if lane == 'heavy' and d.get('passing'):
+            ps = d['passing']
+            print('  ' + c('92', "#%d '%s' may start ahead of #1 now (it uses %s)" % (
+                ps['position'], ps['label'], ps['uses'])))
+        rows = []
+        for t in q:
+            marks = []
+            if t.get('urgent'):
+                marks.append(('URGENT', '1;91'))
+            if t.get('promoted'):
+                marks.append(('promoted', '2'))
+            if t.get('resume'):
+                marks.append(('resume', '2'))
+            if t.get('class') == 'batch':
+                marks.append(('batch', '2'))
+            if lane == 'heavy' and LIGHT_LOOKING.search(t.get('label') or ''):
+                marks.append(('light?', '93'))
+            uses = t.get('uses') if lane == 'heavy' else ''
+            rows.append([(str(t['position']), '2'),
+                         ('[%s]' % session_text(t['session']) if session_text(t.get('session')) else '-', 'session'),
+                         (fit(t['label'], label_w), ''),
+                         (short_dur(t['waited_s']), waited_colour(t['waited_s'])),
+                         (short_dur(t['est']) if t.get('est') else ('~' + short_dur(t['pred_s']) if t.get('pred_s') else '?'), '2'),
+                         (uses or '', '34' if uses == 'containers' else ''),
+                         (short_where(t.get('cwd')), '2'),
+                         (' '.join(m for m, _ in marks), marks[-1][1] if marks else '')])
+        heads = ['#', 'session', 'job', 'waited', 'est', 'uses', 'where', '']
+        print_table(rows, heads, ['r', 'l', 'l', 'r', 'r', 'l', 'l', 'l'])
+        if lane == 'light' and d.get('waiting') and 'gated' in d['waiting']:
+            print('  ' + c('93', d['waiting']))
+    print()
+    recent = data.get('recent') or []
+    if recent:
+        print(c('1', 'RECENTLY FINISHED') + c('2', ' · last %d' % len(recent)))
+        rows = []
+        for r in recent:
+            mt = r.get('meter') or {}
+            code = r.get('exit')
+            res = ('ok', '92') if code == 0 else (('timed out', '91') if code == 124 else
+                                                  ('exit %s' % code, '91'))
+            ended = r.get('ended_at')
+            when = time.strftime('%H:%M', time.localtime(ended)) if ended else (r.get('ts') or '')[11:16]
+            mem = mt.get('peak_rss_mb')
+            memtxt = '-' if mem is None else ('%.1fG' % (mem / 1024.0) if mem >= 1024 else '%dM' % mem)
+            cpu = '-' if not mt.get('samples') else '%d%%' % round(mt.get('peak_cpu_pct') or 0)
+            vm = ''
+            if r.get('uses') == 'containers' and r.get('lane') != 'light' and mt.get('samples'):
+                vm = '%d%%' % round(mt.get('peak_vm_cpu_pct') or 0)
+            lane = r.get('lane') or ('light' if r.get('weight') == 'light' else 'heavy')
+            rows.append([(when, '2'), ('[%s]' % session_text(r['session']) if session_text(r.get('session')) else '-', 'session'),
+                         (fit(r.get('label') or '?', label_w), ''), (lane, '35' if lane == 'heavy' else '36'),
+                         res, (awake_txt(r, 'wait'), waited_colour(awake_val(r, 'wait'))),
+                         (awake_txt(r, 'run'), ''), (memtxt, '2'), (cpu, '2'), (vm, '2')])
+        print_table(rows, ['ended', 'session', 'job', 'lane', 'result', 'waited', 'ran', 'peak mem',
+                           'peak cpu', 'vm cpu'], ['l', 'l', 'l', 'l', 'l', 'r', 'r', 'r', 'r', 'r'])
+        if any((r.get('wait_asleep_s') or 0) >= 60 or (r.get('run_asleep_s') or 0) >= 60 for r in recent):
+            print(c('2', '  * time the machine was asleep is left out'))
+    print()
+    tail = 'more detail: slot status --verbose · machine-readable: --json'
+    if STATUS_EVERY:
+        tail = 'refreshing every %gs · Ctrl-C to stop · ' % STATUS_EVERY + tail
+    print(c('2', tail))
+
+
+def cmd_status(args):
+    global STATUS_COLOR
+    want = getattr(args, 'color', None)
+    STATUS_COLOR = (want if want is not None else sys.stdout.isatty()) and not os.environ.get('NO_COLOR')
+    st = State()
+    data = build_status(st)
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    verbose = getattr(args, 'verbose', False) or os.environ.get('SLOT_STATUS_VERBOSE') == '1'
+
+    def show(d):
+        if verbose:
+            print_lane('heavy', d['lanes']['heavy'], '')
+            print_lane('light', d['lanes']['light'], 'light ')
+            print('state: %s' % d['state_dir'])
+        else:
+            print_readable(d)
+    # Live view (refreshes every 5 s by default, so no `watch` is needed): only when stdout is a terminal, so agents, scripts and pipes still get
+    # one snapshot. --once forces a single print; --every N sets the interval.
+    def with_recent(d):
+        if not verbose:
+            d['recent'] = recent_jobs(st, getattr(args, 'recent', None) if getattr(args, 'recent', None)
+                                      is not None else int(env_num('SLOT_STATUS_RECENT', 10.0)))
+        return d
+    data = with_recent(data)
+    every = getattr(args, 'every', None)
+    live = not getattr(args, 'once', False) and sys.stdout.isatty() and (every is None or every > 0)
+    if not live:
+        show(data)
+        return 0
+    global STATUS_EVERY
+    STATUS_EVERY = every or 5.0
+    out = sys.stdout
+    try:
+        out.write('\033[?25l')
+        while True:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                show(data)
+            out.write('\033[H\033[2J' + buf.getvalue())
+            out.flush()
+            time.sleep(STATUS_EVERY)
+            data = with_recent(build_status(st))
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        out.write('\033[?25h')
+        out.flush()
+
+
+# --------------------------------------------------------------------------- stats (2026-12-10)
+
+def parse_since(text, now=None):
+    """'7d', '24h', '90m' or 'YYYY-MM-DD' -> epoch seconds."""
+    now = now or time.time()
+    m = re.match(r'^(\d+(?:\.\d+)?)([mhd])$', text or '')
+    if m:
+        return now - float(m.group(1)) * {'m': 60, 'h': 3600, 'd': 86400}[m.group(2)]
+    return time.mktime(time.strptime(text, '%Y-%m-%d'))
+
+
+def pct(values, q):
+    v = sorted(x for x in values if x is not None)
+    if not v:
+        return None
+    return v[min(len(v) - 1, max(0, int(math.ceil(q / 100.0 * len(v))) - 1))]   # nearest rank
+
+
+def job_repo(cwd):
+    parts = [x for x in str(cwd or '').rstrip('/').split('/') if x]
+    if 'worktrees' in parts and parts.index('worktrees') + 1 < len(parts):
+        name = parts[parts.index('worktrees') + 1]
+    else:
+        name = parts[-1] if parts else '-'
+    return DOTTED_PREFIX.sub('', name)
+
+
+def job_kind(label):
+    """A label without its ids: '4711 API tests red/green' -> 'api tests red/green',
+    'push fix/4711-search-filter (web, retry)' -> 'push fix'."""
+    t = re.sub(r'\([^)]*\)', ' ', str(label or '').lower())
+    t = re.sub(r'#\S*', ' ', t)
+    words = []
+    for w in t.split():
+        if re.search(r'\d', w):
+            w = w.split('/')[0] if '/' in w and not re.search(r'\d', w.split('/')[0]) else ''
+        if w:
+            words.append(w)
+    return ' '.join(words[:3]) or '(ids only)'
+
+
+def load_log(st, since):
+    out = []
+    try:
+        with open(st.logpath) as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(r, dict) or 'exit' not in r:
+                    continue
+                r['session'] = session_text(r.get('session'))
+                t = r.get('ended_at') or r.get('started_at')
+                if t is None:
+                    continue
+                if t >= since:
+                    out.append(r)
+    except OSError:
+        pass
+    return out
+
+
+def is_light(r):
+    return r.get('lane') == 'light' or r.get('weight') == 'light'
+
+
+def awake_val(r, kind):
+    """wait_s / run_s without the time the machine slept; old records have no sleep field."""
+    return max(0.0, (r.get(kind + '_s') or 0) - (r.get(kind + '_asleep_s') or 0))
+
+
+def awake_txt(r, kind):
+    t = short_dur(awake_val(r, kind))
+    return t + '*' if (r.get(kind + '_asleep_s') or 0) >= 60 else t
+
+
+def build_stats(rows, since):
+    def summary(rs):
+        waits = [awake_val(r, 'wait') for r in rs]
+        runs = [awake_val(r, 'run') for r in rs]
+        mt = [r['meter'] for r in rs if (r.get('meter') or {}).get('samples')]
+        return {'jobs': len(rs), 'failed': sum(1 for r in rs if r.get('exit') not in (0, None)),
+                'wait_total_s': round(sum(waits)), 'run_total_s': round(sum(runs)),
+                'wait_median_s': pct(waits, 50), 'wait_p90_s': pct(waits, 90), 'wait_max_s': max(waits or [0]),
+                'run_median_s': pct(runs, 50), 'run_p90_s': pct(runs, 90),
+                'measured': len(mt),
+                'peak_mem_mb_max': max([m.get('peak_rss_mb') or 0 for m in mt] or [None]) if mt else None,
+                'peak_cpu_pct_p90': pct([m.get('peak_cpu_pct') for m in mt], 90),
+                'peak_vm_cpu_pct_p90': pct([m.get('peak_vm_cpu_pct') for m in mt], 90),
+                'swap_growth_mb_p90': pct([m.get('swap_growth_mb') for m in mt], 90),
+                'min_free_mem_pct': min([m['min_free_mem_pct'] for m in mt if m.get('min_free_mem_pct') is not None]
+                                        or [None]) if mt else None}
+    heavy = [r for r in rows if not is_light(r)]
+    light = [r for r in rows if is_light(r)]
+    by_hour = {}
+    for r in heavy:
+        h = time.localtime(r.get('ended_at') or r.get('started_at')).tm_hour
+        by_hour.setdefault(h, []).append(r)
+    by_session = {}
+    for r in rows:
+        by_session.setdefault(session_text(r.get('session')) or '-', []).append(r)
+    by_kind = {}
+    for r in rows:
+        by_kind.setdefault((job_kind(r.get('label')), job_repo(r.get('cwd'))), []).append(r)
+    kinds = []
+    for (kind, repo), rs in by_kind.items():
+        sm = summary(rs)
+        sm.update({'kind': kind, 'repo': repo, 'light_jobs': sum(1 for r in rs if is_light(r)),
+                   'uses_containers': any(r.get('uses') == 'containers' and not is_light(r) for r in rs)})
+        kinds.append(sm)
+    kinds.sort(key=lambda k: -k['wait_total_s'])
+    cands = []
+    for k in kinds:
+        heavy_n = k['jobs'] - k['light_jobs']
+        if heavy_n < 3 or (k['run_p90_s'] or 0) >= 120:
+            continue
+        basis = 'run time only'
+        if k['uses_containers'] and not k['measured']:
+            continue   # may start containers (light jobs never do) and nothing measured says otherwise
+        if k['measured']:
+            if (k['peak_mem_mb_max'] or 0) >= 1024 or (k['peak_cpu_pct_p90'] or 0) >= 150:
+                continue
+            if k['uses_containers'] and (k['peak_vm_cpu_pct_p90'] or 0) >= 10:
+                continue   # the container VM worked during these jobs: they use containers
+            if (k['swap_growth_mb_p90'] or 0) >= 256:
+                continue   # the machine swapped noticeably while they ran
+            basis = 'measured (%d jobs)' % k['measured']
+        cands.append(dict(k, basis=basis))
+    return {'since': since, 'all': summary(rows), 'heavy': summary(heavy), 'light': summary(light),
+            'by_hour': dict((h, summary(rs)) for h, rs in sorted(by_hour.items())),
+            'by_session': dict((sname, summary(rs)) for sname, rs in
+                               sorted(by_session.items(), key=lambda kv: -sum(r.get('wait_s') or 0 for r in kv[1]))),
+            'by_kind': kinds, 'light_candidates': cands}
+
+
+def hours(sec):
+    return '%.1fh' % (sec / 3600.0) if sec >= 3600 else short_dur(sec)
+
+
+def print_stats(d, top):
+    a, hv, lt = d['all'], d['heavy'], d['light']
+    print(c('1', 'slot stats') + ' · since %s · %d jobs (%d heavy, %d light) · %d ended non-zero' % (
+        time.strftime('%a %Y-%m-%d %H:%M', time.localtime(d['since'])), a['jobs'], hv['jobs'], lt['jobs'],
+        a['failed']))
+    if not a['jobs']:
+        return
+    print()
+    print(c('1', 'WAITING'))
+    rows = []
+    for name, sm, code in (('heavy', hv, '35'), ('light', lt, '36')):
+        if sm['jobs']:
+            rows.append([(name, code), (str(sm['jobs']), ''), (hours(sm['wait_total_s']), waited_colour(sm['wait_p90_s'] or 0)),
+                         (short_dur(sm['wait_median_s']), ''), (short_dur(sm['wait_p90_s']), ''),
+                         (short_dur(sm['wait_max_s']), ''), (hours(sm['run_total_s']), '2'),
+                         (short_dur(sm['run_median_s']), '2')])
+    print_table(rows, ['lane', 'jobs', 'waited total', 'median', 'p90', 'max', 'ran total', 'run median'],
+                ['l', 'r', 'r', 'r', 'r', 'r', 'r', 'r'])
+    if d['by_hour']:
+        print()
+        print(c('1', 'HEAVY WAIT BY HOUR') + c('2', ' · when jobs ended'))
+        peak = max(sm['wait_total_s'] for sm in d['by_hour'].values()) or 1
+        for h, sm in d['by_hour'].items():
+            bar = '█' * max(1, int(round(30.0 * sm['wait_total_s'] / peak))) if sm['wait_total_s'] else ''
+            print('  %02d:00  %4d jobs  %7s  %s' % (h, sm['jobs'], hours(sm['wait_total_s']),
+                                                     c(waited_colour(sm['wait_median_s'] or 0) or '35', bar)))
+    print()
+    print(c('1', 'BY SESSION') + c('2', ' · recorded since 2026-12-10; "-" = older jobs'))
+    rows = []
+    for name, sm in list(d['by_session'].items())[:top]:
+        rows.append([('[%s]' % name if name != '-' else '-', 'session'), (str(sm['jobs']), ''),
+                     (hours(sm['wait_total_s']), ''), (short_dur(sm['wait_median_s']), ''),
+                     (hours(sm['run_total_s']), '2'), (str(sm['failed']) if sm['failed'] else '', '91')])
+    print_table(rows, ['session', 'jobs', 'waited', 'median wait', 'ran', 'non-zero'], ['l', 'r', 'r', 'r', 'r', 'r'])
+    print()
+    print(c('1', 'BY KIND OF JOB') + c('2', ' · top %d by time waited' % top))
+    rows = []
+    for k in d['by_kind'][:top]:
+        mem = '-' if k['peak_mem_mb_max'] is None else ('%.1fG' % (k['peak_mem_mb_max'] / 1024.0)
+                                                        if k['peak_mem_mb_max'] >= 1024 else '%dM' % k['peak_mem_mb_max'])
+        cpu = '-' if k['peak_cpu_pct_p90'] is None else '%d%%' % round(k['peak_cpu_pct_p90'])
+        lanes = 'light' if k['light_jobs'] == k['jobs'] else ('heavy' if not k['light_jobs'] else 'mixed')
+        rows.append([(fit(k['kind'], 32), ''), (fit(k['repo'], 28), '2'), (str(k['jobs']), ''),
+                     (lanes, '36' if lanes == 'light' else '35' if lanes == 'heavy' else '93'),
+                     (hours(k['wait_total_s']), ''), (short_dur(k['run_median_s']), ''),
+                     (short_dur(k['run_p90_s']), ''), (mem, '2'), (cpu, '2'),
+                     ('-' if k['swap_growth_mb_p90'] is None else '%dM' % k['swap_growth_mb_p90'],
+                      '91' if (k['swap_growth_mb_p90'] or 0) >= 256 else '2'),
+                     (str(k['failed']) if k['failed'] else '', '91')])
+    print_table(rows, ['kind', 'repo', 'jobs', 'lane', 'waited', 'run med', 'run p90', 'peak mem', 'cpu p90', 'swap+ p90', 'non-zero'],
+                ['l', 'l', 'r', 'l', 'r', 'r', 'r', 'r', 'r', 'r', 'r'])
+    cands = d['light_candidates']
+    print()
+    print(c('1', 'LOOK LIGHT') + c('2', ' · heavy kinds with 3+ jobs, 90%% done in < 2m%s' % (
+        ', small when measured' if any(x['measured'] for x in cands) else '')))
+    if not cands:
+        print(c('2', '  none'))
+    rows = [[(fit(k['kind'], 32), ''), (fit(k['repo'], 28), '2'), (str(k['jobs'] - k['light_jobs']), ''),
+             (short_dur(k['run_p90_s']), ''), (hours(k['wait_total_s']), '93'), (k['basis'], '2')] for k in cands[:top]]
+    if rows:
+        print_table(rows, ['kind', 'repo', 'heavy jobs', 'run p90', 'waited', 'basis'], ['l', 'l', 'r', 'r', 'r', 'l'])
+
+
+def cmd_stats(args):
+    global STATUS_COLOR
+    want = getattr(args, 'color', None)
+    STATUS_COLOR = (want if want is not None else sys.stdout.isatty()) and not os.environ.get('NO_COLOR')
+    try:
+        since = parse_since(args.since)
+    except ValueError:
+        print('slot stats: --since takes 7d, 24h, 90m or YYYY-MM-DD', file=sys.stderr)
+        return 2
+    rows = load_log(State(), since)
+    if args.session:
+        rows = [r for r in rows if (r.get('session') or '-') == args.session]
+    d = build_stats(rows, since)
+    if args.json:
+        print(json.dumps(d, indent=2))
+    else:
+        print_stats(d, args.top)
+    return 0
+
+
+def cmd_log(args):
+    st = State()
+    try:
+        with open(st.logpath, 'r') as f:
+            lines = f.read().splitlines()
+    except OSError:
+        print('(no log yet)')
+        return 0
+    n = max(0, args.tail)
+    for line in (lines[-n:] if n else []):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        tags = [str(r.get('class'))]
+        if r.get('weight') == 'light':
+            tags.append('light')
+        if r.get('urgent'):
+            tags.append('urgent')
+        if r.get('overrun'):
+            tags.append('OVERRUN')
+        if r.get('uses') and r.get('lane') != 'light' and r.get('weight') != 'light':
+            tags.append('uses=%s' % r.get('uses'))
+        if r.get('paired_with'):
+            tags.append('alongside=%s' % '+'.join(str(x) for x in r.get('paired_with')))
+        if r.get('passed'):
+            tags.append('passed=%s' % r.get('passed'))
+        if r.get('light_seat'):
+            tags.append('seat=L%s' % r.get('light_seat'))
+        if r.get('gate_wait_s'):
+            tags.append('gated=%s' % fmt_dur(r.get('gate_wait_s')))
+        if r.get('seat_released'):
+            tags.append('released=%s' % fmt_dur(r.get('parked_s') or 0))
+        mt = r.get('meter') or {}
+        if mt.get('samples'):
+            tags.append('peak=%dMB/%d%%cpu' % (mt.get('peak_rss_mb') or 0, round(mt.get('peak_cpu_pct') or 0)))
+        if r.get('started_past_foreign'):
+            tags.append('past-foreign=%s' % (r['started_past_foreign'] or {}).get('pid'))
+        if r.get('light_parent'):
+            tags.append('freed-light-seat-of=%s' % r.get('light_parent'))
+        print("%s exit=%s wait %s run %s [%s] '%s' cwd %s :: %s" % (
+            r.get('ts'), r.get('exit'), fmt_dur(r.get('wait_s') or 0), fmt_dur(r.get('run_s') or 0),
+            ','.join(tags), r.get('label'), r.get('cwd'), r.get('cmd')))
+    return 0
+
+
+# --------------------------------------------------------------------------- main
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog='slot', formatter_class=argparse.RawDescriptionHelpFormatter,
+        description='Machine-wide job queue: one heavy job at a time (two only when <state dir>/heavy_max allows it and at most one uses containers), plus up to two light jobs alongside.', epilog=HELP_EPILOG)
+    sub = p.add_subparsers(dest='command')
+    r = sub.add_parser('run', help='queue, then run CMD', description='slot run [opts] -- CMD [ARGS...]')
+    r.add_argument('--label')
+    r.add_argument('--weight', choices=['light', 'heavy'], default='heavy',
+                   help='light = may run alongside the heavy lane, two light jobs at most (see LANES); default heavy')
+    r.add_argument('--uses', choices=['containers', 'host'], default=None,
+                   help='heavy pairing (v3): may the job start Docker/Testcontainers containers? '
+                        'default: inferred from the cwd (see HEAVY PAIRING)')
+    r.add_argument('--urgent', action='store_true',
+                   help='jump ahead of non-urgent tickets in the lane (blocks a merge/teammate only)')
+    r.add_argument('--class', dest='cls', choices=['gate', 'batch'], default='gate')
+    r.add_argument('--est', type=float, help='estimated run seconds (orders the heavy queue, shortest first)')
+    r.add_argument('--precheck', metavar='CMD',
+                   help='quick shell check run BEFORE queueing; if it fails, nothing is queued or run')
+    r.add_argument('--no-auto-lane', action='store_true',
+                   help='never move this job to the light lane automatically')
+    r.add_argument('--max-wait', type=float, dest='max_wait', help='give up after this many seconds (exit 124)')
+    r.add_argument('cmd', nargs=argparse.REMAINDER)
+    s = sub.add_parser('status', help='show holder and queue')
+    s.add_argument('--json', action='store_true')
+    s.add_argument('--color', dest='color', action='store_true', default=None,
+                   help='colour the [session] tags even when not a terminal (e.g. watch -c)')
+    s.add_argument('--no-color', dest='color', action='store_false', help='never colour')
+    s.add_argument('--once', action='store_true',
+                   help='print one snapshot and exit (the default when stdout is not a terminal)')
+    s.add_argument('--every', type=float, metavar='SECS',
+                   help='refresh interval of the live view in a terminal (default 5)')
+    s.add_argument('--recent', type=int, metavar='N',
+                   help='how many finished jobs to list under the queues (default 10, 0 hides them)')
+    s.add_argument('--verbose', '-v', action='store_true',
+                   help='the full layout: commands, full paths, seats, lane files (SLOT_STATUS_VERBOSE=1 also)')
+    lg = sub.add_parser('log', help='show audit log')
+    lg.add_argument('--tail', type=int, default=20)
+    sa = sub.add_parser('stats', help='analyse the job log: waits, sessions, kinds of job, light candidates')
+    sa.add_argument('--since', default='7d', help='7d (default), 24h, 90m or YYYY-MM-DD')
+    sa.add_argument('--session', help='only this session ("-" = jobs with no recorded session)')
+    sa.add_argument('--top', type=int, default=15, help='rows per table (default 15)')
+    sa.add_argument('--json', action='store_true')
+    sa.add_argument('--color', dest='color', action='store_true', default=None)
+    sa.add_argument('--no-color', dest='color', action='store_false')
+    return p
+
+
+def main(argv):
+    p = build_parser()
+    if len(argv) >= 1 and argv[0] == 'run':
+        # split at the first bare `--` so CMD options are never parsed by us
+        if '--' in argv:
+            i = argv.index('--')
+            head, cmd = argv[:i], argv[i + 1:]
+        else:
+            head, cmd = argv, []
+        args = p.parse_args(head)
+        if args.cmd:
+            p.error('run: put the command after `--`')
+        args.cmd = cmd
+    else:
+        args = p.parse_args(argv)
+    if args.command == 'run':
+        return cmd_run(args)
+    if args.command == 'status':
+        return cmd_status(args)
+    if args.command == 'log':
+        return cmd_log(args)
+    if args.command == 'stats':
+        return cmd_stats(args)
+    p.print_help()
+    return 2
+
+
+if __name__ == '__main__':
+    try:
+        code = main(sys.argv[1:])
+    except Interrupted as e:
+        code = 128 + e.sig
+    except BrokenPipeError:
+        code = 0
+    sys.exit(code)

@@ -1,0 +1,14 @@
+{
+  "name": "claude-slot",
+  "owner": {
+    "name": "Henzo Gomes"
+  },
+  "description": "Claude Code plugins for sharing one machine between many sessions: the slot job queue.",
+  "plugins": [
+    {
+      "name": "slot",
+      "source": "./plugins/slot",
+      "description": "Machine-wide job queue for Claude Code: one heavy job (tests, builds, pushes) at a time across every session, plus a light lane for lint-class jobs."
+    }
+  ]
+}

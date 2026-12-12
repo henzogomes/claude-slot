@@ -1,0 +1,1058 @@
+#!/usr/bin/env python3
+"""slot - machine-wide job queue (stdlib only, Python 3.9+), version 2.
+
+Serialises heavy jobs (test runs, typechecks, builds, pushes that fire hooks) so that exactly
+one runs at a time on this Mac; declared-light jobs (lint, small unit tests, commit gates) have
+a second lane and may run alongside one heavy job. Replaces the polling script ~/.claude/bin/wait-idle.sh.
+Run `slot --help` for the full documentation.
+"""
+import argparse
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import random
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from datetime import datetime
+
+# Same set as ~/.claude/bin/wait-idle.sh, plus [m]ypy. ONE constant, keep it in one place.
+HEAVY_PATTERN = (
+    r'[v]itest|[p]laywright test|[p]laywright(/test)?/cli\.js test|[p]ytest|[d]otnet test'
+    r'|[p]re-push|[p]re_push|[l]int-staged|[g]it push|[g]it commit|[m]ypy'
+)
+FOREIGN_SKIP_SUBSTRINGS = ('/.claude/bin/slot', '/.claude/shell-snapshots/', 'wait-idle.sh')
+
+EXIT_INTERNAL = 70
+EXIT_TIMEOUT = 124
+TICKET_RE = re.compile(r'^\d{20}-\d+\.json$')
+
+HELP_EPILOG = """\
+COMMANDS
+  slot run [--weight light|heavy] [--urgent] [--label L] [--class gate|batch] [--est SECONDS]
+           [--max-wait SECONDS] -- CMD [ARGS...]
+      Take a ticket, wait your turn, run CMD as a child, release when it exits. stdin, stdout and
+      stderr are inherited by the child (never captured). Exit code = the child's exit code
+      (128+N if the child was killed by signal N). Default label = basename(cwd) + first 3 words
+      of CMD. Default class = gate. Default weight = heavy. --est is informational only (shown in
+      `slot status`).
+  slot status [--json]
+      Both lanes: holder (label, class, pid, age, cwd, command) and the ordered queue (position,
+      class, label, waited, cwd, est). Shows OVERDUE when the heavy holder has run longer than
+      SLOT_OVERDUE_SECONDS and LIGHT-OVERRUN when the light holder has run longer than
+      SLOT_LIGHT_MAX_SECONDS. Never kills anything. --json: keys holder, queue, overdue,
+      state_dir (all four = the HEAVY lane, as in v1) plus lanes: {heavy: {holder, queue,
+      overdue}, light: {holder, queue, overrun}}.
+  slot log [--tail N]
+      Last N (default 20) records of the audit log, human-readable. Raw log:
+      <state dir>/log.jsonl, one JSON object per finished job: ts, label, class, cwd, pid,
+      queued_at, started_at, ended_at, wait_s, run_s, exit, cmd (first 200 chars), weight, urgent,
+      lane, overrun (light job ran longer than SLOT_LIGHT_MAX_SECONDS).
+
+LANES (v2)
+  Two lanes, each with its own FIFO queue and its own lock:
+    heavy  at most ONE heavy job at a time (default). Docker/Testcontainers suites, full test
+           runs, builds, e2e stay strictly one at a time: two at once drove the load to 42.
+    light  at most ONE light job at a time, and it MAY run while a heavy job runs.
+  A heavy job blocks other heavy jobs only; a light job blocks other light jobs only. A light job
+  with the heavy lane idle runs at once. Declare light with --weight light. No flag = heavy.
+
+  WHAT TO LABEL LIGHT: lint / ruff / black / gitleaks, mypy, small unit tests you expect to finish
+  under ~2 minutes with NO Docker/Testcontainers, git commit gates, and pushes whose hook runs
+  only those.
+  NOT LIGHT (heavy): anything that starts a container, full or per-directory test suites,
+  vitest / playwright / dotnet test, typechecks of a large project, builds, installs of big dependency
+  trees, pushes whose pre-push hook runs typecheck or tests. WHEN UNSURE: HEAVY.
+
+  LIGHT ADMISSION GATE. The light job at the head of the light queue starts only when the 1-minute
+  load average is below SLOT_LIGHT_LOAD_MAX (default = core count, the same threshold as the heavy
+  lane's load preflight) AND the system-wide free
+  memory percentage (memory_pressure) is >= SLOT_LIGHT_MEM_FREE_PCT (default 15). While closed it
+  waits and prints `slot: light lane gated: load 9.2 >= 6.6` (or `memory free 9% < 15%`) on entry
+  and every 60 s. After SLOT_LOAD_MAX_SECONDS (default 600) it prints a LOADED line and proceeds
+  anyway, so a loaded machine never starves light jobs. SLOT_LOAD_MAX_SECONDS=0 turns the gate
+  off. A failing probe fails OPEN (stderr note), it never blocks. The gate is checked every
+  SLOT_LIGHT_GATE_POLL seconds (default 5). Light jobs skip the foreign-process check.
+
+  --urgent (either weight): the ticket sorts ahead of every non-urgent ticket in its lane
+  (urgent tickets FIFO among themselves, urgent beats batch aging). It NEVER preempts a running
+  job. Use it only for a job that blocks a merge or a teammate, not for convenience: if
+  everyone is urgent, nobody is.
+
+  LIGHT OVERRUN. A light job running longer than SLOT_LIGHT_MAX_SECONDS (default 180) is flagged
+  LIGHT-OVERRUN in `slot status` and gets overrun:true in its log record. It is never killed:
+  relabel it --weight heavy next time.
+
+QUEUE SEMANTICS
+  Heavy lane order = gate tickets by queue time, then batch tickets by queue time (urgent first).
+  A batch ticket only gets its turn when no live gate ticket is queued, unless it has waited
+  longer than SLOT_BATCH_MAX_WAIT (aging): it is then promoted to gate class keeping its original
+  queue time. Use --class batch for benchmarks and full suites, gate (default) for pushes and
+  targeted tests. The light lane is plain FIFO (urgent first); --class has no effect there.
+  Only the first live ticket attempts the lock (fcntl.flock on holder.lock / holder-light.lock),
+  which gives FIFO. Dead tickets (owner gone) are pruned by anyone who sees them.
+  While queued, one line goes to stderr on entry and every 60 s:
+      slot: queued #3 (2 ahead) behind 'my-api pytest -q' running 12m
+  (light lane: `queued #1 (0 ahead) [light lane] behind ...`)
+  and `slot: running 'label' (waited 4m)` when the turn starts. Nothing else is printed on stderr
+  except foreign-process / load waiting lines, the light gate lines and the LOADED notice.
+  Heavy lane: once holding the lock, slot waits until no foreign heavy process runs (processes
+  that are not queue-aware, e.g. your own terminal; the pattern list is the wait-idle.sh set plus
+  mypy), then does the load wait (1-min load >= core count: re-check every 30 s, at most
+  SLOT_LOAD_MAX_SECONDS, then prints LOADED and proceeds). Descendants of ANY slot holder wrapper
+  (either lane) are queue-aware and never count as foreign.
+
+STATE LAYOUT (<state dir>, default ~/.claude/state/slot)
+  heavy lane (unchanged since v1): queue/, holder.lock, holder.json
+  light lane:                      queue-light/, holder-light.lock, holder-light.json
+  log.jsonl is shared. v1 tickets and holder.json have no weight/urgent fields: always heavy.
+
+RE-ENTRANCY
+  The wrapper exports SLOT_HELD=<state-dir-hash>:<holder token> to the child. A `slot run` whose
+  SLOT_HELD matches the CURRENT live holder token of EITHER lane runs CMD directly (exec, no
+  queue, no log record), so `slot run -- git push` whose pre-push hook also calls `slot run -- ...`
+  cannot deadlock. A stale or mismatching SLOT_HELD is ignored.
+
+SIGNALS
+  The child runs in its own session / process group. SIGINT, SIGTERM and SIGHUP to the wrapper
+  are forwarded as SIGTERM to the child's process group (exact PGID), the wrapper waits for the
+  child, releases, and exits 128+N. A queued wrapper just leaves the queue. slot never kills by
+  name and never kills an overdue / overrunning holder.
+
+KNOWN GAP
+  The lock fd is close-on-exec (not inherited), so a wrapper that is SIGKILLed releases the lock
+  immediately and the next waiter proceeds (both lanes). The price: if the wrapper is SIGKILLed,
+  its child (a different process group) keeps running WITHOUT the lock. That is the foreign-
+  process check's job for the next heavy job, but it is a real gap; no log record is written for
+  it either. A job mislabelled light that is really heavy is only caught by the load gate and the
+  LIGHT-OVERRUN flag, never stopped.
+
+ENVIRONMENT
+  SLOT_STATE_DIR          state directory (default ~/.claude/state/slot, created 0700)
+  SLOT_OVERDUE_SECONDS    heavy holder age flagged OVERDUE in status (default 5400)
+  SLOT_BATCH_MAX_WAIT     seconds before a waiting batch ticket is promoted (default 2700)
+  SLOT_SKIP_FOREIGN_CHECK=1  skip the foreign-process check (tests)
+  SLOT_LOAD_MAX_SECONDS   max seconds of load wait / light gate wait (default 600; 0 skips both)
+  SLOT_LOAD_LIMIT         heavy load threshold (default: core count)
+  SLOT_LIGHT_LOAD_MAX     light gate load threshold (default: core count, same as the heavy
+                          preflight; lowering it makes light jobs wait for a quieter machine,
+                          at the cost of delay, up to SLOT_LOAD_MAX_SECONDS)
+  SLOT_LIGHT_MEM_FREE_PCT light gate minimum free memory percentage (default 15)
+  SLOT_LIGHT_MAX_SECONDS  light run time flagged LIGHT-OVERRUN (default 180)
+  SLOT_LIGHT_GATE_POLL    seconds between light gate checks (default 5)
+  SLOT_FAKE_LOAD          tests: replaces the light gate's load probe. A number, or the path of a
+                          file holding a number (re-read at every check)
+  SLOT_FAKE_MEM_FREE_PCT  tests: replaces the memory probe. A number, a file path, or `fail`
+                          (simulates a failing probe)
+
+EXIT CODES
+  child's code   normal            128+N   child killed by signal N / wrapper got signal N
+  124            --max-wait expired, CMD was not run
+  70             internal error before CMD started (fail closed: CMD was NOT run)
+  127 / 126      CMD not found / not executable (checked before queueing)
+  2              usage error
+
+LONG WAITS (agents)
+  The agent Bash tool caps a foreground call at 10 minutes. A `slot run` that may queue longer
+  (anything behind a long test run or benchmark) MUST be started with run_in_background and
+  awaited by its completion notification - never a poll loop.
+"""
+
+
+class Interrupted(BaseException):
+    def __init__(self, sig):
+        BaseException.__init__(self, sig)
+        self.sig = sig
+
+
+class WaitTimeout(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- helpers
+
+def say(msg):
+    try:
+        sys.stderr.write('slot: %s\n' % msg)
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def env_num(name, default, cast=float):
+    raw = os.environ.get(name)
+    if raw is None or raw == '':
+        return default
+    try:
+        return cast(raw)
+    except ValueError:
+        return default
+
+
+def fmt_dur(s):
+    s = int(max(0, s))
+    if s < 60:
+        return '%ds' % s
+    if s < 3600:
+        return '%dm' % (s // 60)
+    return '%dh%02dm' % (s // 3600, (s % 3600) // 60)
+
+
+def pid_alive(pid):
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def read_json(path):
+    try:
+        with open(path, 'r') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def atomic_write_json(path, obj):
+    tmp = '%s.tmp-%d-%s' % (path, os.getpid(), uuid.uuid4().hex[:8])
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, json.dumps(obj).encode('utf-8'))
+    finally:
+        os.close(fd)
+    os.rename(tmp, path)
+
+
+def is_lock_error(e):
+    return isinstance(e, BlockingIOError) or getattr(e, 'errno', None) in (
+        errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES)
+
+
+class Lane(object):
+    """One lane = its own ticket directory, lock file and holder file."""
+
+    def __init__(self, name, queue, lockpath, holderpath):
+        self.name = name
+        self.light = (name == 'light')
+        self.queue = queue
+        self.lockpath = lockpath
+        self.holderpath = holderpath
+
+
+class State(object):
+    def __init__(self):
+        d = os.environ.get('SLOT_STATE_DIR') or os.path.join(
+            os.path.expanduser('~'), '.claude', 'state', 'slot')
+        self.dir = os.path.abspath(d)
+        # heavy lane = the v1 layout, untouched (a still-running v1 wrapper keeps working).
+        # light lane = a SEPARATE ticket dir + lock + holder file: v1 wrappers never see light
+        # tickets, so they cannot queue behind them or mistake them for heavy ones.
+        self.heavy = Lane('heavy', os.path.join(self.dir, 'queue'),
+                          os.path.join(self.dir, 'holder.lock'),
+                          os.path.join(self.dir, 'holder.json'))
+        self.light = Lane('light', os.path.join(self.dir, 'queue-light'),
+                          os.path.join(self.dir, 'holder-light.lock'),
+                          os.path.join(self.dir, 'holder-light.json'))
+        self.logpath = os.path.join(self.dir, 'log.jsonl')
+
+    @property
+    def lanes(self):
+        return (self.heavy, self.light)
+
+    def lane(self, weight):
+        return self.light if weight == 'light' else self.heavy
+
+    @property
+    def hash(self):
+        return hashlib.sha256(os.path.realpath(self.dir).encode('utf-8')).hexdigest()[:12]
+
+    def ensure(self):
+        if not os.path.isdir(self.dir):
+            os.makedirs(self.dir, 0o700, exist_ok=True)
+            os.chmod(self.dir, 0o700)
+        for ln in self.lanes:
+            if not os.path.isdir(ln.queue):
+                os.makedirs(ln.queue, 0o700, exist_ok=True)
+        if not os.access(self.dir, os.W_OK | os.X_OK) or not all(
+                os.access(ln.queue, os.W_OK | os.X_OK) for ln in self.lanes):
+            raise OSError(errno.EACCES, 'state dir not writable', self.dir)
+
+
+# --------------------------------------------------------------------------- queue
+
+def ticket_dead(path, pid):
+    """Dead = owner pid gone OR nobody holds the ticket's flock (covers zombies and pid reuse).
+    Returns None if the file vanished meanwhile."""
+    if not pid_alive(pid):
+        return True
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError as e:
+            if is_lock_error(e):
+                return False  # owner holds LOCK_EX: alive
+            return False
+        return True  # we got it: the owner's lock is gone
+    finally:
+        os.close(fd)
+
+
+def read_queue(lane, prune=True):
+    """Live tickets of one lane, ordered: urgent first (FIFO), then gate by seq, then batch by seq
+    (with aging promotion). The light lane ignores the class: plain FIFO."""
+    try:
+        names = os.listdir(lane.queue)
+    except OSError:
+        return []
+    now = time.time()
+    batch_max = env_num('SLOT_BATCH_MAX_WAIT', 2700.0)
+    out = []
+    for n in names:
+        path = os.path.join(lane.queue, n)
+        if not TICKET_RE.match(n):
+            if prune and n.startswith('.tmp-'):
+                try:
+                    if now - os.stat(path).st_mtime > 60:
+                        os.unlink(path)
+                except OSError:
+                    pass
+            continue
+        t = read_json(path)
+        if not isinstance(t, dict):
+            try:
+                if prune and now - os.stat(path).st_mtime > 60:
+                    os.unlink(path)
+            except OSError:
+                pass
+            continue
+        dead = ticket_dead(path, t.get('pid'))
+        if dead is None:
+            continue
+        if dead:
+            if prune:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            continue
+        t['_seq'] = n[:-5]
+        t['_path'] = path
+        qa = t.get('queued_at') or now
+        batch = (t.get('class') == 'batch') and not lane.light
+        t['_promoted'] = (batch and now - qa > batch_max)
+        t['_rank'] = 0 if (not batch or t['_promoted']) else 1
+        t['_urgent'] = bool(t.get('urgent'))
+        out.append(t)
+    out.sort(key=lambda t: (0 if t['_urgent'] else 1, 0 if t['_urgent'] else t['_rank'], t['_seq']))
+    return out
+
+
+def read_holder(lane):
+    h = read_json(lane.holderpath)
+    if isinstance(h, dict) and pid_alive(h.get('pid')):
+        return h
+    return None
+
+
+def holder_lock_held(lane):
+    """True if some process holds the lane's lock (probe with a shared lock, released at once)."""
+    try:
+        fd = os.open(lane.lockpath, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError as e:
+            return is_lock_error(e)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def make_ticket(lane, meta):
+    seq = '%020d-%d' % (time.time_ns(), os.getpid())
+    tmp = os.path.join(lane.queue, '.tmp-%d-%s' % (os.getpid(), uuid.uuid4().hex[:8]))
+    fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)  # liveness proof travels with the inode across the rename
+        os.write(fd, json.dumps(meta).encode('utf-8'))
+        final = os.path.join(lane.queue, seq + '.json')
+        os.rename(tmp, final)
+    except BaseException:
+        os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return final, fd
+
+
+# --------------------------------------------------------------------------- foreign check
+
+def ps_table():
+    out = subprocess.run(['ps', '-axww', '-o', 'pid=,ppid=,etime=,command='],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         universal_newlines=True, check=True).stdout
+    rows = []
+    for line in out.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        try:
+            rows.append((int(parts[0]), int(parts[1]), parts[2], parts[3]))
+        except ValueError:
+            continue
+    return rows
+
+
+def find_foreign(rows, me, extra_roots=()):
+    """Heavy processes that are not ours. rows: (pid, ppid, etime, command)."""
+    parent = dict((r[0], r[1]) for r in rows)
+    skip = set()
+    p = me
+    while p and p not in (0, 1) and p not in skip:  # ancestors
+        skip.add(p)
+        p = parent.get(p)
+    roots = set([me]) | set(extra_roots)
+    children = {}
+    for pid, ppid, _, _ in rows:
+        children.setdefault(ppid, []).append(pid)
+    stack = list(roots)
+    while stack:  # descendants of the holder wrapper
+        x = stack.pop()
+        if x in skip and x not in roots:
+            continue
+        skip.add(x)
+        stack.extend(children.get(x, []))
+    rx = re.compile(HEAVY_PATTERN)
+    found = []
+    for pid, ppid, et, cmd in rows:
+        if pid in skip or not rx.search(cmd):
+            continue
+        if any(s in cmd for s in FOREIGN_SKIP_SUBSTRINGS):
+            continue
+        found.append((pid, et, cmd))
+    return found
+
+
+def holder_pids(st):
+    """PIDs of the live holder wrappers of BOTH lanes (their descendants are queue-aware)."""
+    pids = []
+    for ln in st.lanes:
+        h = read_holder(ln)
+        if h:
+            pids.append(int(h['pid']))
+    return pids
+
+
+def foreign_phase(st, deadline):
+    last = 0.0
+    while True:
+        try:
+            found = find_foreign(ps_table(), os.getpid(), extra_roots=tuple(holder_pids(st)))
+        except Exception:
+            return  # belt and braces only: never block on a broken ps
+        if not found:
+            return
+        now = time.time()
+        if now - last >= 60:
+            pid, et, cmd = found[0]
+            say('waiting for foreign process %d (age %s, %s)' % (pid, et, cmd[:140]))
+            last = now
+        if deadline is not None and now >= deadline:
+            raise WaitTimeout()
+        time.sleep(5 if deadline is None else max(0.1, min(5, deadline - now)))
+
+
+def load_phase():
+    lmax = env_num('SLOT_LOAD_MAX_SECONDS', 600.0)
+    if lmax <= 0:
+        return
+    cores = os.cpu_count() or 4
+    limit = env_num('SLOT_LOAD_LIMIT', float(cores))
+    start = time.time()
+    while True:
+        try:
+            load = os.getloadavg()[0]
+        except OSError:
+            return
+        if load < limit:
+            return
+        waited = time.time() - start
+        if waited >= lmax:
+            say('LOADED: load %.1f >= %g after %ds - proceed with capped parallelism '
+                '(e.g. --workers=2)' % (load, limit, waited))
+            return
+        say('loaded: load %.1f >= %g (cores %d), waiting' % (load, limit, cores))
+        time.sleep(30)
+
+
+# --------------------------------------------------------------------------- light gate
+
+class ProbeError(Exception):
+    pass
+
+
+def fake_value(name):
+    """Test hook: env value, or the content of the file it names (re-read at every probe)."""
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == '':
+        return None
+    raw = raw.strip()
+    if os.path.isfile(raw):
+        try:
+            with open(raw, 'r') as f:
+                return f.read().strip()
+        except OSError as e:
+            raise ProbeError('cannot read %s: %s' % (raw, e))
+    return raw
+
+
+def probe_load():
+    fake = fake_value('SLOT_FAKE_LOAD')
+    try:
+        if fake is not None:
+            if fake.lower() == 'fail':
+                raise ProbeError('simulated failure')
+            return float(fake)
+        return os.getloadavg()[0]
+    except (OSError, ValueError) as e:
+        raise ProbeError('load probe: %s' % e)
+
+
+def probe_mem_free_pct():
+    """System-wide free memory percentage from macOS `memory_pressure` (read-only, ~30 ms)."""
+    fake = fake_value('SLOT_FAKE_MEM_FREE_PCT')
+    if fake is not None:
+        if fake.lower() == 'fail':
+            raise ProbeError('simulated failure')
+        try:
+            return float(fake)
+        except ValueError:
+            raise ProbeError('bad SLOT_FAKE_MEM_FREE_PCT %r' % fake)
+    try:
+        out = subprocess.run(['memory_pressure'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             universal_newlines=True, timeout=10, check=True).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ProbeError('memory_pressure: %s' % (e,))
+    m = re.search(r'free percentage:\s*(\d+(?:\.\d+)?)\s*%', out)
+    if not m:
+        raise ProbeError('memory_pressure: no "free percentage" line in its output')
+    return float(m.group(1))
+
+
+def light_gate_reason(limit, min_free, noted):
+    """None when the gate is open, else a short reason. A failing probe fails OPEN (noted once)."""
+    try:
+        load = probe_load()
+        if load >= limit:
+            return 'load %.1f >= %.1f' % (load, limit)
+    except ProbeError as e:
+        if 'load' not in noted:
+            noted.add('load')
+            say('light gate: load probe failed (%s) - failing open' % e)
+    try:
+        free = probe_mem_free_pct()
+        if free < min_free:
+            return 'memory free %g%% < %g%%' % (free, min_free)
+    except ProbeError as e:
+        if 'mem' not in noted:
+            noted.add('mem')
+            say('light gate: memory probe failed (%s) - failing open' % e)
+    return None
+
+
+def light_gate_phase(deadline):
+    lmax = env_num('SLOT_LOAD_MAX_SECONDS', 600.0)
+    if lmax <= 0:
+        return
+    cores = os.cpu_count() or 4
+    limit = env_num('SLOT_LIGHT_LOAD_MAX', float(cores))
+    min_free = env_num('SLOT_LIGHT_MEM_FREE_PCT', 15.0)
+    poll = max(0.05, env_num('SLOT_LIGHT_GATE_POLL', 5.0))
+    start = time.time()
+    last = None
+    noted = set()
+    while True:
+        reason = light_gate_reason(limit, min_free, noted)
+        if reason is None:
+            return
+        now = time.time()
+        if now - start >= lmax:
+            say('LOADED: light lane gate still closed (%s) after %ds - proceeding' % (
+                reason, now - start))
+            return
+        if last is None or now - last >= 60:
+            say('light lane gated: %s' % reason)
+            last = now
+        if deadline is not None and now >= deadline:
+            raise WaitTimeout()
+        nap = min(poll, max(0.05, start + lmax - now))
+        if deadline is not None:
+            nap = max(0.05, min(nap, deadline - now))
+        time.sleep(nap)
+
+
+# --------------------------------------------------------------------------- run
+
+class Ctl(object):
+    phase = 'wait'     # wait | spawn | run | done
+    pending = None
+    child_pgid = None
+
+
+CTL = Ctl()
+
+
+def on_signal(signum, frame):
+    CTL.pending = signum
+    if CTL.phase == 'wait':
+        raise Interrupted(signum)
+    if CTL.phase == 'run' and CTL.child_pgid:
+        try:
+            os.killpg(CTL.child_pgid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
+def default_label(cmd):
+    return '%s %s' % (os.path.basename(os.getcwd()), ' '.join(cmd[:3]))
+
+
+def resolve_exec(cmd):
+    """Return (code, msg): 0 if cmd[0] looks runnable."""
+    prog = cmd[0]
+    if '/' in prog:
+        path = prog
+        if not os.path.exists(path):
+            return 127, 'command not found: %s' % prog
+        if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+            return 126, 'command not executable: %s' % prog
+        return 0, ''
+    if shutil.which(prog) is None:
+        return 127, 'command not found: %s' % prog
+    return 0, ''
+
+
+def nested_ok(st):
+    """SLOT_HELD matches the live holder token of EITHER lane."""
+    held = os.environ.get('SLOT_HELD')
+    if not held or ':' not in held:
+        return False
+    h, token = held.split(':', 1)
+    if h != st.hash:
+        return False
+    for ln in st.lanes:
+        holder = read_holder(ln)
+        if holder and holder.get('token') == token:
+            return True
+    return False
+
+
+def wait_turn(lane, ticket_path, label, deadline, queued_at):
+    """Block until we hold the lane's lock as head of its queue. Returns lock fd."""
+    lock_fd = os.open(lane.lockpath, os.O_RDWR | os.O_CREAT, 0o600)
+    tag = ' [light lane]' if lane.light else ''
+    try:
+        last_msg = None
+        while True:
+            queue = read_queue(lane)
+            mine = [i for i, t in enumerate(queue) if t['_path'] == ticket_path]
+            if not mine:
+                raise RuntimeError('own ticket vanished from queue')
+            pos = mine[0]
+            if pos == 0:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as e:
+                    if not is_lock_error(e):
+                        raise
+                else:
+                    again = read_queue(lane)  # someone with priority may have slipped in
+                    if again and again[0]['_path'] == ticket_path:
+                        return lock_fd
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    continue
+            now = time.time()
+            if last_msg is None or now - last_msg >= 60:
+                h = read_holder(lane)
+                if h:
+                    behind = " behind '%s' running %s" % (
+                        h.get('label'), fmt_dur(now - (h.get('started_at') or now)))
+                else:
+                    behind = ''
+                say('queued #%d (%d ahead)%s%s' % (pos + 1, pos, tag, behind))
+                last_msg = now
+            if deadline is not None and now >= deadline:
+                raise WaitTimeout()
+            if lane.light:
+                interval = random.uniform(0.3, 0.8) if pos == 0 else random.uniform(1.0, 3.0)
+            else:
+                interval = random.uniform(1.0, 2.0) if pos == 0 else random.uniform(2.0, 5.0)
+            if deadline is not None:
+                interval = max(0.05, min(interval, deadline - now))
+            time.sleep(interval)
+    except BaseException:
+        os.close(lock_fd)
+        raise
+
+
+def append_log(st, rec):
+    line = (json.dumps(rec) + '\n').encode('utf-8')
+    fd = os.open(st.logpath, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, line)  # single O_APPEND write: concurrent writers never interleave
+    finally:
+        os.close(fd)
+
+
+def cmd_run(args):
+    cmd = args.cmd
+    if not cmd:
+        print('slot run: missing command (use: slot run [opts] -- CMD [ARGS...])', file=sys.stderr)
+        return 2
+    st = State()
+    code, msg = resolve_exec(cmd)
+    if code:
+        say(msg)
+        return code
+
+    if nested_ok(st):  # re-entrant call from inside a current holder's job (either lane)
+        try:
+            os.execvp(cmd[0], cmd)
+        except FileNotFoundError:
+            say('command not found: %s' % cmd[0])
+            return 127
+        except PermissionError:
+            say('command not executable: %s' % cmd[0])
+            return 126
+        except OSError as e:
+            say('exec failed: %s' % e)
+            return EXIT_INTERNAL
+
+    label = args.label or default_label(cmd)
+    cls = args.cls
+    weight = args.weight
+    urgent = bool(args.urgent)
+    lane = st.lane(weight)
+    queued_at = time.time()
+    deadline = (queued_at + args.max_wait) if args.max_wait is not None else None
+
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, on_signal)
+
+    ticket_path = ticket_fd = lock_fd = None
+    token = None
+    exit_code = EXIT_INTERNAL
+    try:
+        try:
+            st.ensure()
+            ticket_path, ticket_fd = make_ticket(lane, {
+                'label': label, 'class': cls, 'cwd': os.getcwd(), 'pid': os.getpid(),
+                'queued_at': queued_at, 'est': args.est, 'weight': weight, 'urgent': urgent})
+            lock_fd = wait_turn(lane, ticket_path, label, deadline, queued_at)
+            token = uuid.uuid4().hex
+            holder = {'token': token, 'pid': os.getpid(), 'label': label, 'class': cls,
+                      'cwd': os.getcwd(), 'cmd': shlex.join(cmd)[:500],
+                      'started_at': time.time(), 'preflight': True,
+                      'weight': weight, 'urgent': urgent, 'lane': lane.name}
+            atomic_write_json(lane.holderpath, holder)
+            try:
+                os.unlink(ticket_path)
+            except OSError:
+                pass
+            os.close(ticket_fd)
+            ticket_path = ticket_fd = None
+            if lane.light:
+                light_gate_phase(deadline)
+            else:
+                if os.environ.get('SLOT_SKIP_FOREIGN_CHECK') != '1':
+                    foreign_phase(st, deadline)
+                load_phase()
+        except Interrupted as e:
+            return 128 + e.sig
+        except WaitTimeout:
+            return EXIT_TIMEOUT
+        except Exception as e:
+            say('internal error before command start (command NOT run): %s: %s'
+                % (type(e).__name__, e))
+            return EXIT_INTERNAL
+
+        CTL.phase = 'spawn'
+        started_at = time.time()
+        say("running '%s' (waited %s)" % (label, fmt_dur(started_at - queued_at)))
+        holder['started_at'] = started_at
+        holder['preflight'] = False
+        try:
+            atomic_write_json(lane.holderpath, holder)
+        except OSError:
+            pass
+        env = dict(os.environ)
+        env['SLOT_HELD'] = '%s:%s' % (st.hash, token)
+        try:
+            proc = subprocess.Popen(cmd, env=env, start_new_session=True)
+        except FileNotFoundError:
+            say('command not found: %s' % cmd[0])
+            return 127
+        except PermissionError:
+            say('command not executable: %s' % cmd[0])
+            return 126
+        except Exception as e:
+            say('failed to start command: %s' % e)
+            return EXIT_INTERNAL
+        CTL.child_pgid = proc.pid  # start_new_session: pgid == pid
+        CTL.phase = 'run'
+        if CTL.pending:
+            on_signal(CTL.pending, None)
+        rc = proc.wait()
+        CTL.phase = 'done'
+        ended_at = time.time()
+        if CTL.pending:
+            exit_code = 128 + CTL.pending
+        elif rc < 0:
+            exit_code = 128 - rc
+        else:
+            exit_code = rc
+        overrun = bool(lane.light and (ended_at - started_at) > light_max_seconds())
+        try:
+            append_log(st, {
+                'ts': datetime.now().astimezone().isoformat(timespec='seconds'),
+                'label': label, 'class': cls, 'cwd': os.getcwd(), 'pid': os.getpid(),
+                'queued_at': round(queued_at, 3), 'started_at': round(started_at, 3),
+                'ended_at': round(ended_at, 3), 'wait_s': round(started_at - queued_at, 3),
+                'run_s': round(ended_at - started_at, 3), 'exit': exit_code,
+                'cmd': shlex.join(cmd)[:200],
+                'weight': weight, 'urgent': urgent, 'lane': lane.name, 'overrun': overrun})
+        except OSError:
+            pass
+        return exit_code
+    finally:
+        CTL.phase = 'done'
+        if ticket_path:
+            try:
+                os.unlink(ticket_path)
+            except OSError:
+                pass
+        if ticket_fd is not None:
+            try:
+                os.close(ticket_fd)
+            except OSError:
+                pass
+        if token:
+            h = read_json(lane.holderpath)
+            if isinstance(h, dict) and h.get('token') == token:
+                try:
+                    os.unlink(lane.holderpath)
+                except OSError:
+                    pass
+        if lock_fd is not None:
+            try:
+                os.close(lock_fd)  # releases the flock
+            except OSError:
+                pass
+
+
+# --------------------------------------------------------------------------- status / log
+
+def light_max_seconds():
+    return env_num('SLOT_LIGHT_MAX_SECONDS', 180.0)
+
+
+def lane_status(st, lane, now):
+    """(holder dict or None, flagged: overdue (heavy) / overrun (light), queue list)."""
+    holder = None
+    flagged = False
+    h = read_holder(lane) if os.path.isdir(st.dir) else None
+    if h and holder_lock_held(lane):
+        age = now - (h.get('started_at') or now)
+        pre = bool(h.get('preflight'))
+        if lane.light:
+            flagged = (not pre) and age > light_max_seconds()
+        else:
+            flagged = age > env_num('SLOT_OVERDUE_SECONDS', 5400.0)
+        holder = {
+            'token': h.get('token'), 'pid': h.get('pid'), 'label': h.get('label'),
+            'class': h.get('class'), 'cwd': h.get('cwd'), 'cmd': h.get('cmd'),
+            'started_at': h.get('started_at'), 'age_s': round(age, 1), 'preflight': pre,
+            'weight': h.get('weight') or 'heavy', 'urgent': bool(h.get('urgent')),
+            'lane': lane.name, 'overrun': bool(lane.light and flagged)}
+    queue = []
+    for t in read_queue(lane, prune=True) if os.path.isdir(lane.queue) else []:
+        if holder and t.get('pid') == holder['pid']:
+            continue
+        queue.append(t)
+    qout = []
+    for i, t in enumerate(queue):
+        qout.append({
+            'position': i + 1, 'class': t.get('class'), 'promoted': t['_promoted'],
+            'label': t.get('label'), 'pid': t.get('pid'), 'cwd': t.get('cwd'),
+            'est': t.get('est'), 'queued_at': t.get('queued_at'),
+            'weight': t.get('weight') or 'heavy', 'urgent': t['_urgent'],
+            'waited_s': round(now - (t.get('queued_at') or now), 1)})
+    return holder, flagged, qout
+
+
+def build_status(st):
+    now = time.time()
+    hh, overdue, hq = lane_status(st, st.heavy, now)
+    lh, overrun, lq = lane_status(st, st.light, now)
+    return {'holder': hh, 'queue': hq, 'overdue': overdue, 'state_dir': st.dir,
+            'lanes': {'heavy': {'holder': hh, 'queue': hq, 'overdue': overdue},
+                      'light': {'holder': lh, 'queue': lq, 'overrun': overrun}}}
+
+
+def print_lane(lane, data, prefix):
+    h = data['holder']
+    if h:
+        flag = '  [preflight: %s]' % ('gate wait' if lane == 'light' else 'foreign/load wait') \
+            if h['preflight'] else ''
+        cls = h['class'] + (', urgent' if h['urgent'] else '')
+        print("%sholder: '%s' [%s] pid %s running %s%s" % (
+            prefix, h['label'], cls, h['pid'], fmt_dur(h['age_s']), flag))
+        print('        cwd %s' % h['cwd'])
+        print('        cmd %s' % h['cmd'])
+        if lane == 'heavy' and data['overdue']:
+            print('        OVERDUE: running %s, over SLOT_OVERDUE_SECONDS=%d (nothing is killed)' % (
+                fmt_dur(h['age_s']), env_num('SLOT_OVERDUE_SECONDS', 5400.0, int)))
+        if lane == 'light' and data['overrun']:
+            print('        LIGHT-OVERRUN: running %s, over SLOT_LIGHT_MAX_SECONDS=%d (nothing is '
+                  'killed; label it --weight heavy next time)' % (
+                      fmt_dur(h['age_s']), int(light_max_seconds())))
+    else:
+        print('%sholder: none (idle)' % prefix)
+    if data['queue']:
+        print('%squeue: %d waiting' % (prefix, len(data['queue'])))
+        for q in data['queue']:
+            est = ('est %ds' % q['est']) if q['est'] is not None else 'est -'
+            promo = ' (promoted)' if q['promoted'] else ''
+            urg = ' URGENT' if q['urgent'] else ''
+            print("  #%d %-5s%s%s '%s' waited %s %s cwd %s" % (
+                q['position'], q['class'], promo, urg, q['label'], fmt_dur(q['waited_s']), est,
+                q['cwd']))
+    else:
+        print('%squeue: empty' % prefix)
+
+
+def cmd_status(args):
+    st = State()
+    data = build_status(st)
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    print_lane('heavy', data['lanes']['heavy'], '')
+    print_lane('light', data['lanes']['light'], 'light ')
+    print('state: %s' % data['state_dir'])
+    return 0
+
+
+def cmd_log(args):
+    st = State()
+    try:
+        with open(st.logpath, 'r') as f:
+            lines = f.read().splitlines()
+    except OSError:
+        print('(no log yet)')
+        return 0
+    n = max(0, args.tail)
+    for line in (lines[-n:] if n else []):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        tags = [str(r.get('class'))]
+        if r.get('weight') == 'light':
+            tags.append('light')
+        if r.get('urgent'):
+            tags.append('urgent')
+        if r.get('overrun'):
+            tags.append('OVERRUN')
+        print("%s exit=%s wait %s run %s [%s] '%s' cwd %s :: %s" % (
+            r.get('ts'), r.get('exit'), fmt_dur(r.get('wait_s') or 0), fmt_dur(r.get('run_s') or 0),
+            ','.join(tags), r.get('label'), r.get('cwd'), r.get('cmd')))
+    return 0
+
+
+# --------------------------------------------------------------------------- main
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog='slot', formatter_class=argparse.RawDescriptionHelpFormatter,
+        description='Machine-wide job queue: one heavy job at a time, plus one light job alongside.', epilog=HELP_EPILOG)
+    sub = p.add_subparsers(dest='command')
+    r = sub.add_parser('run', help='queue, then run CMD', description='slot run [opts] -- CMD [ARGS...]')
+    r.add_argument('--label')
+    r.add_argument('--weight', choices=['light', 'heavy'], default='heavy',
+                   help='light = may run alongside one heavy job (see LANES); default heavy')
+    r.add_argument('--urgent', action='store_true',
+                   help='jump ahead of non-urgent tickets in the lane (blocks a merge/teammate only)')
+    r.add_argument('--class', dest='cls', choices=['gate', 'batch'], default='gate')
+    r.add_argument('--est', type=float, help='estimated run seconds (informational)')
+    r.add_argument('--max-wait', type=float, dest='max_wait', help='give up after this many seconds (exit 124)')
+    r.add_argument('cmd', nargs=argparse.REMAINDER)
+    s = sub.add_parser('status', help='show holder and queue')
+    s.add_argument('--json', action='store_true')
+    lg = sub.add_parser('log', help='show audit log')
+    lg.add_argument('--tail', type=int, default=20)
+    return p
+
+
+def main(argv):
+    p = build_parser()
+    if len(argv) >= 1 and argv[0] == 'run':
+        # split at the first bare `--` so CMD options are never parsed by us
+        if '--' in argv:
+            i = argv.index('--')
+            head, cmd = argv[:i], argv[i + 1:]
+        else:
+            head, cmd = argv, []
+        args = p.parse_args(head)
+        if args.cmd:
+            p.error('run: put the command after `--`')
+        args.cmd = cmd
+    else:
+        args = p.parse_args(argv)
+    if args.command == 'run':
+        return cmd_run(args)
+    if args.command == 'status':
+        return cmd_status(args)
+    if args.command == 'log':
+        return cmd_log(args)
+    p.print_help()
+    return 2
+
+
+if __name__ == '__main__':
+    try:
+        code = main(sys.argv[1:])
+    except Interrupted as e:
+        code = 128 + e.sig
+    except BrokenPipeError:
+        code = 0
+    sys.exit(code)

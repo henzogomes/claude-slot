@@ -1,0 +1,75 @@
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  version:
+    # Installed plugins only update when plugin.json's version changes: a change to shipped
+    # files without a bump would never reach anyone.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Version bumped when shipped files change
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          else
+            base="${{ github.event.before }}"
+          fi
+          .github/scripts/check-version-bump.sh "$base" HEAD
+
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Compile
+        run: |
+          python -m py_compile plugins/slot/bin/slot plugins/slot/scripts/guard \
+            plugins/slot/scripts/session-context plugins/slot/scripts/probe-report
+      - name: Test suite
+        env:
+          SLOT_TEST_TMPDIR: ${{ runner.temp }}/slot-tests
+        run: plugins/slot/tests/run-slot-tests.sh
+
+  linux-py39:
+    # Python 3.9 is the floor (macOS ships 3.9 as /usr/bin/python3); the hosted Ubuntu images no
+    # longer offer it, so it runs in the official image, as a normal user like on a workstation.
+    runs-on: ubuntu-latest
+    container: python:3.9
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test suite (non-root)
+        run: |
+          useradd -m tester
+          cp -r "$GITHUB_WORKSPACE" /home/tester/src && chown -R tester /home/tester/src
+          su tester -c 'cd /home/tester/src && python3 -m py_compile plugins/slot/bin/slot plugins/slot/scripts/guard plugins/slot/scripts/session-context plugins/slot/scripts/probe-report && SLOT_TEST_TMPDIR=/home/tester/slot-tests plugins/slot/tests/run-slot-tests.sh'
+
+  macos:
+    # macOS minutes are expensive: main branch pushes and manual runs only
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Compile
+        run: |
+          python -m py_compile plugins/slot/bin/slot plugins/slot/scripts/guard \
+            plugins/slot/scripts/session-context plugins/slot/scripts/probe-report
+      - name: Test suite
+        env:
+          SLOT_TEST_TMPDIR: ${{ runner.temp }}/slot-tests
+        run: plugins/slot/tests/run-slot-tests.sh

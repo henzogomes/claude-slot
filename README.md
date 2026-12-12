@@ -1,0 +1,232 @@
+# claude-slot
+
+A Claude Code plugin that packages **slot**, a machine-wide job queue for heavy developer jobs:
+test runs, typechecks, builds and pushes whose git hooks run them.
+
+When several Claude Code sessions (and their sub-agents) share one machine, they tend to start
+test suites and pushes at the same time. Four suites at once can push the load average past 40,
+fill swap and make every run slower than running them one after the other. slot puts those jobs
+in one queue per machine:
+
+- **One heavy job at a time.** `slot run -- <command>` waits its turn, runs the command, and
+  hands the seat to the next job. Exit code, stdin, stdout and stderr are the command's own.
+- **A light lane.** Short jobs (lint, a few unit tests, commit gates) declared with
+  `--weight light` get two seats of their own and may run beside the heavy job, as long as
+  memory is healthy.
+- **Shortest job first, with aging.** The heavy queue runs the job with the shortest expected
+  run time first (`--est`, else the median of past runs of the same kind). A job that has waited
+  10 minutes goes ahead of younger ones, so nothing waits forever.
+- **Sleep-aware timing and keep-awake.** Waits and run times leave out the time the machine
+  slept, and the machine is kept from idle-sleeping while a job runs (macOS `caffeinate`, Linux
+  `systemd-inhibit` where systemd runs).
+- **Visible.** `slot status` shows who runs, who waits and why; `slot stats` analyses the log.
+
+The plugin adds `slot` to the Bash tool's PATH, a SessionStart hook that tells every session how
+to use the queue, a PreToolUse guard that notices heavy commands run outside it, and three
+commands: `/slot:status`, `/slot:stats`, `/slot:doctor`.
+
+slot is a single Python 3 file with no dependencies beyond the standard library.
+
+## Install
+
+1. **Check the prerequisites.**
+   - Claude Code (`claude --version`).
+   - Python 3.9 or newer as `python3`: `python3 --version`.
+   - macOS or Linux. Windows is not supported (slot exits 70 there without running anything).
+
+2. **Add the marketplace.** In Claude Code:
+
+   ```
+   /plugin marketplace add henzogomes/claude-slot
+   ```
+
+   or from a shell:
+
+   ```
+   claude plugin marketplace add henzogomes/claude-slot
+   ```
+
+   The repository is public, so no GitHub account or key is needed. The full URL
+   `https://github.com/henzogomes/claude-slot.git` works too.
+
+3. **Install the plugin.**
+
+   ```
+   /plugin install slot@claude-slot
+   ```
+
+   Then restart the session, or run `/reload-plugins`.
+
+   **Recommended: turn on auto-update.** Auto-update is off by default for marketplaces like this
+   one, so without it you stay on the version you first installed. Open `/plugin`, go to
+   **Marketplaces**, select `claude-slot` and turn on auto-update. Fixes then arrive on their own
+   (a session picks them up after a restart or `/reload-plugins`).
+
+4. **Verify.**
+   - Ask Claude to run `slot --help` with the Bash tool: it prints the full documentation.
+   - `/slot:doctor` prints which `slot` runs, whether a rules file is present, and the machine
+     probes slot relies on (memory, swap, process table, keep-awake).
+   - A new session starts with a short "slot (machine-wide job queue) is installed" rules block
+     in its context.
+   - `/slot:status` shows the queue (empty on a fresh machine).
+
+5. **Don't copy the rules into your `CLAUDE.md`.** The startup hook gives every session slot's
+   rules (the block checked in step 4), so there is nothing to add. If your `CLAUDE.md` already has
+   a section about an older `slot`, shorten it to a pointer or remove it, so the two never disagree.
+
+6. **Optional settings.**
+   - A [rules file](#rules-file) for team- or machine-specific rules (which repositories start
+     containers, extra light-lane kinds, commands to refuse).
+   - The [guard mode](#the-guard) `SLOT_GUARD` (`warn`, `deny` or `off`).
+
+7. **Updating.** With auto-update on (step 3), there is nothing to do. By hand: run
+   `/plugin marketplace update claude-slot`, then `/plugin` to update the installed plugin, and
+   restart the session. A new version only appears when the plugin's version number changes.
+   Sessions that were already open keep running the old version until they are restarted (the
+   old version's folder stays in the plugin cache for a while, and their `PATH` still points at
+   it), so restart every open session after an update.
+
+8. **Uninstalling.** `/plugin uninstall slot@claude-slot` (and, if you like,
+   `/plugin marketplace remove claude-slot`). The queue state and job log in
+   `~/.claude/state/slot/` are kept, so a reinstall picks up the history. To remove them by hand,
+   make sure no `slot run` is waiting or running (`slot status`), then delete that folder.
+
+9. **Troubleshooting.**
+   - *Marketplace add fails* (permission denied, repository not found): check that your GitHub
+     account can open the repository in a browser, then test `ssh -T git@github.com` (or
+     `gh auth status` for HTTPS). A key behind a host alias needs the alias in the URL.
+   - *`slot: command not found` in the Bash tool:* the plugin is disabled or the session was not
+     reloaded. Check `/plugin`, then restart the session or run `/reload-plugins`.
+   - *An older `slot` runs instead of the plugin's:* plugin `bin/` folders come AFTER your own
+     PATH entries, so a `slot` already on your PATH wins. `command -v slot` in the Bash tool shows
+     which file runs; `/slot:doctor` compares it with the plugin's copy. Remove or rename the old
+     copy to use the plugin's. Both use the same state folder, so the queue is shared either way.
+
+## Using slot
+
+```
+slot run --label "api tests" --est 240 -- pytest -q tests/api
+slot run --weight light --label "lint" -- ruff check .
+slot run --class batch --label "full suite" --est 900 -- yarn test
+slot run --label "push feature/x" -- git push origin feature/x
+slot status            # live view in a terminal; one snapshot otherwise (--once forces it)
+slot stats --since 24h # waits per lane, session and kind of job; light-lane candidates
+slot log --tail 20     # the last finished jobs
+```
+
+Rules of thumb (the SessionStart hook gives sessions the same list):
+
+- Put the **real command** after `--`, never a wrapper script: slot picks the lane from the
+  command and cannot see inside a script.
+- Give a real `--est` in seconds: the heavy queue runs the shortest predicted job first.
+- A queued job can wait longer than the Bash tool's 10-minute limit: start `slot run` with
+  `run_in_background` and wait for its completion notification, never a poll loop.
+- `--weight light` only for lint-class jobs and small unit tests with no containers. When
+  unsure, heavy.
+- `--class batch` for full suites and benchmarks, so pushes and targeted tests go first.
+- `--urgent` only for work that blocks a merge or a teammate. It never preempts a running job.
+- Exit 124 = `--max-wait` expired; 70 = slot internal error. In both cases nothing ran: never
+  run the command outside the queue instead.
+- `slot run` inside a job that already holds a seat (for example a pre-push hook that calls
+  `slot run` itself) runs at once: nested calls never deadlock.
+- To stop a job, signal the PID of its `slot run` wrapper; slot forwards it to the job's process
+  group. slot never kills anything by name.
+
+`slot --help` documents every option, lane rule, environment variable and log field.
+
+## The guard
+
+The PreToolUse hook looks at every Bash command Claude is about to run. When a simple command in
+it runs a heavy job (a test runner, a typecheck or build, `git push`, `git commit` with hooks)
+and is not already inside `slot run ... --`, it acts according to `SLOT_GUARD`:
+
+| `SLOT_GUARD` | effect |
+| --- | --- |
+| `warn` (default) | Claude gets a note: run it as `slot run --label ... --est ... -- <command>` in the background. The command still runs; permission prompts are unchanged. |
+| `deny` | The tool call is blocked with the same text as the reason, so Claude retries through slot. |
+| `off` | Nothing. |
+
+Set it for every session in the `env` block of your Claude Code settings, for example
+`"env": {"SLOT_GUARD": "deny"}` in `~/.claude/settings.json`.
+
+The guard uses slot's own classification (it loads `bin/slot` as a module), understands
+`&&`, `||`, `;`, pipes, `cd x && ...`, `env A=B ...`, `VAR=1 cmd`, `timeout`, `sh -c "..."`, and
+ignores quoted text and here-documents. `git push --no-verify` and `git commit --no-verify` run
+no hooks and are not flagged. Every warning or denial is logged as one JSON line in
+`~/.claude/state/slot/guard.jsonl` (time, mode, session id, cwd, command, kind of job). It takes
+about 60-120 ms per Bash call, and any error inside it means it stays silent: it never breaks a
+session.
+
+## Rules file
+
+Team- or machine-specific rules live in a JSON file, never in the code:
+`$SLOT_RULES` if set, else `${XDG_CONFIG_HOME:-~/.config}/slot/rules.json`. A missing file means
+no extra rules. A malformed file prints one warning on stderr and adds no rules; slot still runs
+the job. Keys that start with `_` or `$` are comments.
+
+```json
+{
+  "_comment": "slot rules for this machine",
+  "uses": {
+    "host": ["my-web-app"],
+    "containers": ["my-api", "my-data-pipeline"]
+  },
+  "auto_light": [
+    {"argv": ["git", "push"], "cwd": "my-data-pipeline", "kind": "data push (hook runs lint only)"}
+  ],
+  "refuse": [
+    {"argv": ["deploy.sh", "--prod"], "message": "deploy.sh refuses --prod from a laptop; use the pipeline"}
+  ]
+}
+```
+
+| key | meaning |
+| --- | --- |
+| `uses.host`, `uses.containers` | Substrings of the working directory. A heavy job without `--uses` started in a directory with a `containers` marker counts as starting Docker/Testcontainers containers (checked first); one with a `host` marker runs on the host only. Anything else counts as `containers`. This only matters when the second heavy seat is switched on (see "HEAVY PAIRING" in `slot --help`). |
+| `auto_light` | Kinds of job measured to be short, which move to the light lane on their own. `argv[0]` is the program's base name; every later word must be among its first `len(argv)` arguments (`["git", "push"]` matches `git push` and `git -q push`). `cwd` (optional) must be a substring of the job's working directory. `kind` is the reason printed and logged. Built in, without a rules file: `yarn install`, and vitest on 1-3 explicit test files. |
+| `refuse` | Commands that would fail at once, refused before they wait in line: slot prints `NOT QUEUED: <message>` and exits 2. `argv[0]` is the base name of a word of the command line (the first such word); every later word must appear after it in the same simple command. |
+
+## Platforms
+
+macOS and Linux, Python 3.9 or newer. On Linux slot reads `/proc` (no `procps` needed), uses
+PSI memory pressure where the kernel has it, and finds containers through cgroups. Windows is
+not supported.
+
+## State
+
+Everything lives in `~/.claude/state/slot/` (override with `SLOT_STATE_DIR`): the queues, seat
+locks, the job log `log.jsonl`, metrics and the guard log. Kill switches: `echo 1 >
+~/.claude/state/slot/light_max` (one light seat) and `heavy_max` (one heavy seat, the default).
+Details in `slot --help` under STATE LAYOUT.
+
+## Running the tests
+
+```
+plugins/slot/tests/run-slot-tests.sh            # the whole suite, about 7 minutes
+SLOT_TEST_TMPDIR=/some/scratch plugins/slot/tests/run-slot-tests.sh
+plugins/slot/tests/run-slot-tests.sh /path/to/another/slot
+```
+
+The suites use their own temporary state folders and never touch the real queue. They mostly
+sleep, start no containers and need nothing beyond the standard library (and `perl`, used by the
+job scripts to print timestamps). Run them directly, not through `slot run`. They clear
+`CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID`, because a session's variables change the session tags
+some tests check. A few tests only run on macOS or only on Linux and are skipped elsewhere.
+
+CI runs the suite on Ubuntu (Python 3.10, 3.12, 3.14 and 3.15, plus 3.9 in the official `python:3.9` image)
+for every push and pull request, and on macOS for pushes to `main` and manual runs.
+
+## Releasing a change
+
+Installed copies only update when `version` in `plugins/slot/.claude-plugin/plugin.json` changes.
+Raise it in the same commit as any change to the plugin's shipped files (everything under
+`plugins/slot/` except `tests/`): a patch bump (0.1.0 → 0.1.1) for fixes, a minor bump for new
+behaviour. CI's `version` job fails when shipped files change and the version does not.
+
+## Author
+
+Henzo Gomes
+
+## License
+
+MIT. See [LICENSE](LICENSE).
