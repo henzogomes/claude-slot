@@ -118,6 +118,80 @@ class Parsing(unittest.TestCase):
             g.simple_commands('echo "oops')
 
 
+class GitHooks(unittest.TestCase):
+    """git commit / git push are only heavy because a hook may run checks: in a repository with no
+    git hooks the guard stays quiet about them (Henzo, 2026-12-12). Test, build and typecheck
+    commands are still flagged everywhere."""
+    def setUp(self):
+        self.saved = dict(os.environ)
+        self.root = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
+        os.environ['GIT_CONFIG_GLOBAL'] = os.path.join(self.root, 'no-global-gitconfig')
+        os.environ['GIT_CONFIG_NOSYSTEM'] = '1'
+        os.environ['HOME'] = self.root
+
+    def tearDown(self):
+        os.environ.clear(); os.environ.update(self.saved)
+
+    def repo(self, name, hook=None, hooks_path=None, executable=True):
+        d = os.path.join(self.root, name)
+        subprocess.run(['git', 'init', '-q', d], check=True)
+        if hooks_path:
+            subprocess.run(['git', '-C', d, 'config', 'core.hooksPath', hooks_path], check=True)
+        if hook:
+            hd = os.path.join(d, hooks_path) if hooks_path else os.path.join(d, '.git', 'hooks')
+            os.makedirs(hd, exist_ok=True)
+            f = os.path.join(hd, hook)
+            with open(f, 'w') as fh:
+                fh.write('#!/bin/sh\nexit 0\n')
+            os.chmod(f, 0o755 if executable else 0o644)
+        return d
+
+    def kinds(self, cmd, cwd):
+        return [k for k, _ in g.find_heavy(cmd, m, cwd)]
+
+    def test_hookless_repo_commit_and_push_are_quiet(self):
+        d = self.repo('plain')
+        self.assertFalse(g.repo_has_hooks(d))
+        self.assertEqual(self.kinds('git commit -m x', d), [])
+        self.assertEqual(self.kinds('git add a && git commit -m x && git push', d), [])
+
+    def test_tests_are_still_flagged_in_a_hookless_repo(self):
+        d = self.repo('plain')
+        self.assertEqual(self.kinds('pytest -q && git commit -m x', d), ['pytest'])
+
+    def test_repo_with_a_hook_still_warns(self):
+        d = self.repo('hooked', hook='pre-push')
+        self.assertTrue(g.repo_has_hooks(d))
+        self.assertEqual(self.kinds('git push origin main', d), ['git push'])
+
+    def test_core_hooks_path_is_followed(self):
+        d = self.repo('husky', hook='pre-commit', hooks_path='.husky/_')
+        self.assertEqual(self.kinds('git commit -m x', d), ['git commit'])
+
+    def test_non_executable_hook_does_not_count(self):
+        d = self.repo('dead', hook='pre-commit', executable=False)
+        self.assertEqual(self.kinds('git commit -m x', d), [])
+
+    def test_cd_and_dash_c_pick_the_repository(self):
+        plain = self.repo('plain'); hooked = self.repo('hooked', hook='pre-commit')
+        self.assertEqual(self.kinds('cd hooked && git commit -m x', self.root), ['git commit'])
+        self.assertEqual(self.kinds('cd plain && git commit -m x', self.root), [])
+        self.assertEqual(self.kinds('git -C hooked commit -m x', plain), ['git commit'])
+        self.assertEqual(self.kinds('git -C %s commit -m x' % plain, hooked), [])
+
+    def test_not_a_repository_or_no_cwd_still_warns(self):
+        self.assertEqual(self.kinds('git push', self.root), ['git push'])
+        self.assertEqual(self.kinds('git push', None), ['git push'])
+
+    def test_hook_payload_cwd_is_used(self):
+        d = self.repo('plain')
+        raw = json.dumps({'session_id': 's', 'cwd': d, 'tool_name': 'Bash',
+                          'tool_input': {'command': 'git commit -m x && git push'}})
+        r, out, recs = run_guard(None, raw=raw)
+        self.assertIsNone(out)
+        self.assertEqual(recs, [])
+
+
 class Hook(unittest.TestCase):
     def test_warn_is_the_default_and_never_decides_permission(self):
         r, out, recs = run_guard('cd web && yarn test')

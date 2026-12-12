@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
 
@@ -101,15 +102,68 @@ def is_slot_run(toks, slot):
     return len(toks) >= 2 and os.path.basename(toks[0]) == 'slot' and toks[1] == 'run'
 
 
-def find_heavy(command, slot):
-    """[(kind, simple command text)] for the heavy simple commands outside `slot run`."""
+GIT_HOOK_KINDS = ('git commit', 'git push')
+
+
+def repo_has_hooks(d):
+    """True when git would run a hook in the repository at d (an executable, non-.sample file in
+    its hooks folder; `git rev-parse --git-path hooks` follows core.hooksPath and worktrees),
+    False when it has none, None when unknown (not a repo, git missing): then the guard warns."""
+    try:
+        r = subprocess.run(['git', '-C', d, 'rev-parse', '--git-path', 'hooks'], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, universal_newlines=True, timeout=3)
+    except Exception:
+        return None
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    hooks = r.stdout.strip()
+    if not os.path.isabs(hooks):
+        hooks = os.path.join(d, hooks)
+    try:
+        names = os.listdir(hooks)
+    except OSError:
+        return False
+    for name in names:
+        f = os.path.join(hooks, name)
+        if not name.endswith('.sample') and os.path.isfile(f) and os.access(f, os.X_OK):
+            return True
+    return False
+
+
+def git_dir_arg(toks, cwd):
+    """The folder a `git ...` simple command works in: its `-C <dir>` options applied to cwd."""
+    toks = list(toks)
+    while toks and re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', toks[0]):
+        toks.pop(0)
+    d = cwd
+    i = 1 if toks and os.path.basename(toks[0]) == 'git' else len(toks)
+    while i < len(toks) - 1 and toks[i].startswith('-'):
+        if toks[i] == '-C':
+            d = os.path.join(d, os.path.expanduser(toks[i + 1]))
+            i += 2
+        else:
+            i += 1
+    return d
+
+
+def find_heavy(command, slot, cwd=None):
+    """[(kind, simple command text)] for the heavy simple commands outside `slot run`.
+    With cwd (the session's folder), `git commit` / `git push` in a repository that has no git hooks
+    are left out: nothing heavy can run there. `cd <dir>` earlier in the line is followed."""
     hits = []
+    here = cwd
     for toks in simple_commands(command):
+        if here and toks and toks[0] == 'cd' and len(toks) == 2:
+            here = os.path.normpath(os.path.join(here, os.path.expanduser(toks[1])))
+            continue
         if is_slot_run(toks, slot):
             continue
         kind = slot.command_kind(' '.join(toks))
-        if kind:
-            hits.append((kind, ' '.join(shlex.quote(t) for t in toks)))
+        if not kind:
+            continue
+        if here and kind in GIT_HOOK_KINDS and repo_has_hooks(git_dir_arg(toks, here)) is False:
+            continue
+        hits.append((kind, ' '.join(shlex.quote(t) for t in toks)))
     return hits
 
 
@@ -160,7 +214,8 @@ def main(argv):
     path = argv[1] if len(argv) > 1 else os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'slot')
     slot = load_slot(path)
-    hits = find_heavy(command, slot)
+    cwd = data.get('cwd')
+    hits = find_heavy(command, slot, cwd if isinstance(cwd, str) and os.path.isdir(cwd) else None)
     if not hits:
         return 0
     text = message(hits, command)

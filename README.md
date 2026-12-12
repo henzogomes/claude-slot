@@ -152,7 +152,10 @@ Set it for every session in the `env` block of your Claude Code settings, for ex
 The guard uses slot's own classification (it loads `bin/slot` as a module), understands
 `&&`, `||`, `;`, pipes, `cd x && ...`, `env A=B ...`, `VAR=1 cmd`, `timeout`, `sh -c "..."`, and
 ignores quoted text and here-documents. `git push --no-verify` and `git commit --no-verify` run
-no hooks and are not flagged. Every warning or denial is logged as one JSON line in
+no hooks and are not flagged, and neither are `git commit` / `git push` in a repository that has no
+git hooks (no executable hook in the folder `git rev-parse --git-path hooks` names, which follows
+`core.hooksPath`, husky and worktrees; `cd dir &&` and `git -C dir` are followed). Test, build and
+typecheck commands are flagged in every folder. Every warning or denial is logged as one JSON line in
 `~/.claude/state/slot/guard.jsonl` (time, mode, session id, cwd, command, kind of job). It takes
 about 60-120 ms per Bash call, and any error inside it means it stays silent: it never breaks a
 session.
