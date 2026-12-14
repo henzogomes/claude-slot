@@ -1,9 +1,11 @@
 """Live `slot status` view (2026-12-10): refreshes in a terminal, one snapshot otherwise."""
-import os, pty, re, select, signal, subprocess, sys, time, unittest
+import os, pty, re, select, signal, subprocess, sys, tempfile, time, unittest
 
 # These tests check the readable layout: their children never get SLOT_STATUS_VERBOSE (the suite sets it
 # for the older text checks). Never change os.environ here: other test modules share this process.
 CHILD_ENV = dict((k, v) for k, v in os.environ.items() if k != 'SLOT_STATUS_VERBOSE')
+# An empty state folder of their own: never read the machine's real queue.
+CHILD_ENV['SLOT_STATE_DIR'] = tempfile.mkdtemp(prefix='slot-live-', dir=os.environ.get('TMPDIR'))
 SLOT = os.environ.get('SLOT_BIN') or os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, 'bin', 'slot')
 
 

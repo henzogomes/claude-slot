@@ -1,5 +1,5 @@
 """(2026-12-10): time asleep left out of waits/runs; keep the machine awake while a job runs."""
-import importlib.machinery, importlib.util, json, os, subprocess, sys, tempfile, unittest
+import importlib.machinery, importlib.util, json, os, subprocess, sys, tempfile, time, unittest
 
 SLOT = os.environ.get('SLOT_BIN') or os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, 'bin', 'slot')
 loader = importlib.machinery.SourceFileLoader('slot_c', SLOT)
@@ -53,17 +53,29 @@ class Cli(unittest.TestCase):
         self.assertLess(rec['wait_asleep_s'], 5); self.assertLess(rec['run_asleep_s'], 5)
         if sys.platform == 'darwin':
             self.assertEqual(rec['kept_awake'], 'caffeinate')
-            out = subprocess.run(['ps', '-axo', 'pid=,command='], capture_output=True, text=True).stdout
-            for line in out.splitlines():
-                parts = line.split()
-                if len(parts) >= 5 and parts[1] == 'caffeinate' and parts[2:4] == ['-i', '-w']:
-                    target = int(parts[4])
-                    try:
-                        os.kill(target, 0)
-                    except ProcessLookupError:
-                        self.fail('caffeinate still running for finished pid %d' % target)
-                    except PermissionError:
-                        pass
+            # A caffeinate whose watched pid is gone is a leftover. Other slot jobs on the machine
+            # (other suites, other sessions) can be caught in the instant between their job's end
+            # and their caffeinate's exit, so only one still there a moment later counts.
+            def orphans():
+                found = set()
+                out = subprocess.run(['ps', '-axo', 'pid=,command='], capture_output=True, text=True).stdout
+                for line in out.splitlines():
+                    parts = line.split()
+                    if len(parts) >= 5 and parts[1] == 'caffeinate' and parts[2:4] == ['-i', '-w']:
+                        target = int(parts[4])
+                        try:
+                            os.kill(target, 0)
+                        except ProcessLookupError:
+                            found.add((int(parts[0]), target))
+                        except PermissionError:
+                            pass
+                return found
+            first = orphans()
+            if first:
+                time.sleep(1.0)
+                left = first & orphans()
+                self.assertFalse(left, 'caffeinate still running for finished pid(s) %s'
+                                 % sorted(t for _, t in left))
         elif sys.platform.startswith('linux') and not os.path.isdir('/run/systemd/system'):
             self.assertIsNone(rec['kept_awake'])      # no systemd (e.g. a container): no inhibitor, none claimed
 

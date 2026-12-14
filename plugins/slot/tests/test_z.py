@@ -165,7 +165,17 @@ class Cli(unittest.TestCase):
         self.assertLess(time.time() - t0, 20)
         self.assertLess(self.log()[-1]['load_wait_s'], 1.0)
 
-    def _order(self, env):
+    def wait_queued(self, n):
+        q = os.path.join(self.state, 'queue')
+        end = time.time() + 20
+        while time.time() < end:
+            if os.path.isdir(q) and len([x for x in os.listdir(q) if x.endswith('.json')]) == n:
+                return
+            time.sleep(0.05)
+        self.fail('queue never reached %d tickets' % n)
+
+    def _order(self, env, b_age=0.0):
+        """A holds the seat while B (long) and then C (short) queue; A ends once B has waited b_age s."""
         rel = os.path.join(self.dir, 'REL')
         a = self.run_slot('--label', 'A', '--', 'sh', '-c', 'while [ ! -e %s ]; do sleep 0.1; done' % rel,
                           env=env, wait=False)
@@ -173,11 +183,13 @@ class Cli(unittest.TestCase):
         end = time.time() + 20
         while time.time() < end and not os.path.exists(holder):
             time.sleep(0.1)
-        time.sleep(0.5)
         b = self.run_slot('--label', 'B-long', '--est', '300', '--', 'true', env=env, wait=False)
-        time.sleep(1.5)
+        self.wait_queued(1)
+        queued = time.time()
+        time.sleep(0.2)
         c = self.run_slot('--label', 'C-short', '--est', '5', '--', 'true', env=env, wait=False)
-        time.sleep(1.5)
+        self.wait_queued(2)
+        time.sleep(max(0.0, b_age - (time.time() - queued)))
         open(rel, 'w').close()
         for p in (a, b, c):
             p.communicate(timeout=60)
@@ -190,7 +202,7 @@ class Cli(unittest.TestCase):
 
     def test_aging_restores_arrival_order(self):
         env = dict(self.env, SLOT_LOAD_MAX_SECONDS='0', SLOT_AUTO_LIGHT='0', SLOT_SJF_AGING='1')
-        self.assertEqual(self._order(env), ['A', 'B-long', 'C-short'])
+        self.assertEqual(self._order(env, b_age=1.5), ['A', 'B-long', 'C-short'])
 
 
 if __name__ == '__main__':
