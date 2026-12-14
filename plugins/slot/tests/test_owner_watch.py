@@ -181,9 +181,12 @@ class DaemonDecision(unittest.TestCase):
         scan = lambda: [(9000, 's0', m.DAEMON_UNREADABLE), (9001, 's1', 4242)]
         self.assertEqual(m.find_session_daemon([4242], scan=scan), ('moved', 9001, 's1'))
 
-    def test_other_pids_only_means_gone(self):
-        self.assertEqual(m.find_session_daemon([4242], scan=lambda: [(9001, 's1', 5151)])[0], 'none')
+    def test_no_daemon_at_all_means_gone(self):
         self.assertEqual(m.find_session_daemon([4242], scan=lambda: [])[0], 'none')
+
+    def test_daemon_naming_other_sessions_means_unknown(self):
+        # one daemon can host several background sessions while --spawned-by names only the first
+        self.assertEqual(m.find_session_daemon([4242], scan=lambda: [(9001, 's1', 5151)])[0], 'unknown')
 
     def test_unreadable_daemon_means_unknown(self):
         scan = lambda: [(9001, 's1', 5151), (9002, 's2', m.DAEMON_UNREADABLE)]

@@ -324,9 +324,10 @@ SESSION WATCH (the session that started the job)
   (its pid and start time) instead: the job stays owned until the daemon is gone too. The holder
   record and the log record get owner_moved_to (the daemon's pid) and owner_moved_at; `slot
   status` marks the row `session in background` (verbose: SESSION IN BACKGROUND). Fail safe:
-  a `claude daemon run` whose --spawned-by is missing or cannot be read, or any error in the
-  scan, counts the session as alive (checked again at the next poll); the session counts as
-  gone only when every daemon's --spawned-by was read and none names it.
+  while any other `claude daemon run` is running (one daemon can host several background
+  sessions while its --spawned-by names only the first), or one whose --spawned-by is missing
+  or cannot be read, or on any error in the scan, the session counts as alive (checked again at
+  the next poll); it counts as gone only when its process is gone and no daemon runs at all.
     queued   the wrapper leaves the queue WITHOUT running the command, writes one log record
              (owner_gone: true, orphan: left_queue, exit 69) and exits 69.
     running  default: the job keeps running; its holder record gets owner_gone_at, `slot status`
@@ -1128,14 +1129,17 @@ def session_daemons(proc='/proc', linux=None):
 def find_session_daemon(pids, scan=None):
     """Where did a session that looks gone go? pids = the session's pid (and the daemon watched so
     far, if any). -> ('moved', daemon pid, its start) when a live `claude daemon run` names one of
-    them in --spawned-by (the session moved to the background); ('none', None, None) only when
-    every daemon's --spawned-by was read and none names them; ('unknown', None, None) on any doubt
-    (an unreadable --spawned-by, a daemon whose start time cannot be read, any error), which the
-    caller counts as alive. Never raises."""
+    them in --spawned-by (the session moved to the background); ('none', None, None) only when no
+    daemon is running at all; ('unknown', None, None) on any doubt, which the caller counts as alive:
+    a daemon that names other sessions (one daemon can host several background sessions while its
+    --spawned-by names only the first), an unreadable --spawned-by, a daemon whose start time cannot
+    be read, any error. Never raises."""
     try:
         want = set(int(p) for p in pids if p)
         unsure = False
         for dpid, dstart, spawned in (scan or session_daemons)():
+            if dpid not in want:
+                unsure = True      # any other daemon may host this session without naming it
             if not isinstance(spawned, int):
                 unsure = True
             elif spawned in want and dpid not in want:

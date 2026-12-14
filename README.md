@@ -185,8 +185,10 @@ session to the background. Its process then exits, but the session goes on insid
 keep going. So when the session's process looks gone, slot looks for a daemon that names it and,
 when it finds one, watches that daemon instead: the job stays owned (`slot status` shows
 `session in background`, the records get `owner_moved_to` with the daemon's pid) until the daemon
-is gone too. A daemon whose `--spawned-by` slot cannot read counts as "alive", so a changed format
-never drops a job.
+is gone too. While any other daemon runs, or one whose `--spawned-by` slot cannot read, the
+session counts as alive: one daemon can host several background sessions while naming only the
+first, and a changed format must never drop a job. A session counts as gone only when its process
+is gone and no daemon is running at all.
 
 Set `SLOT_ORPHAN` like `SLOT_GUARD`, in the `env` block of your Claude Code settings. Without
 `CLAUDE_PID` (a terminal outside Claude Code) nothing is watched, and `SLOT_OWNER_WATCH=0` turns
