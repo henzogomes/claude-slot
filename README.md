@@ -21,6 +21,8 @@ in one queue per machine:
   `systemd-inhibit` where systemd runs).
 - **Visible.** `slot status` shows who runs, who waits and why; `slot stats` analyses the log.
 
+![slot status: one heavy job and two light jobs running, three heavy jobs and one light job waiting, and the recently finished jobs](docs/slot-status.png)
+
 The plugin adds `slot` to the Bash tool's PATH, a SessionStart hook that tells every session how
 to use the queue, a PreToolUse guard that notices heavy commands run outside it, and three
 commands: `/slot:status`, `/slot:stats`, `/slot:doctor`.
