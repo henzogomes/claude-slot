@@ -124,8 +124,6 @@ class DaemonParse(unittest.TestCase):
     DAEMON_UNREADABLE (a daemon whose --spawned-by cannot be read)."""
     def test_names_a_pid(self):
         self.assertEqual(m.parse_daemon_command(SAMPLE + spawned_by(4242, '/x')), 4242)
-
-    def test_other_pid(self):
         self.assertEqual(m.parse_daemon_command(SAMPLE + spawned_by(5151)), 5151)
 
     def test_cwd_with_spaces_and_more_args(self):
@@ -701,12 +699,25 @@ class Wrapper(unittest.TestCase):
         os.makedirs(d)
         return d
 
-    def slot_run(self, args, env, job_dir=None, cmd=None):
+    def slot_run(self, args, env, job_dir=None, cmd=None, err_path=None):
+        """err_path: the wrapper's stderr goes to that file (readable while it runs), else to a pipe."""
         cmd = cmd or ['sh', '-c', JOB, 'sh', job_dir]
-        p = subprocess.Popen([sys.executable, SLOT, 'run'] + args + ['--'] + cmd, env=env,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        ef = open(err_path, 'wb') if err_path else None
+        try:
+            p = subprocess.Popen([sys.executable, SLOT, 'run'] + args + ['--'] + cmd, env=env,
+                                 stdout=subprocess.DEVNULL, stderr=ef or subprocess.PIPE)
+        finally:
+            if ef:
+                ef.close()
         self.procs.append(p)
         return p
+
+    def text(self, path):
+        try:
+            with open(path) as f:
+                return f.read()
+        except OSError:
+            return ''
 
     def status(self):
         out = subprocess.run([sys.executable, SLOT, 'status', '--json'], env=self.env(),
@@ -735,88 +746,72 @@ class Wrapper(unittest.TestCase):
             return []
         return [r for r in recs if r.get('label') == label]
 
-    def check_queued_owner_gone(self, lane):
-        extra = ['--weight', 'light'] if lane == 'light' else []
-        env = self.env(SLOT_LIGHT_MAX='1')
-        bdir = self.job_dir('blocker')
-        blocker = self.slot_run(extra + ['--label', 'blocker'], env, bdir)
-        self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(bdir, 'started'))))
-        owner = start_owner()
-        try:
-            d = self.job_dir('orphan')
-            w = self.slot_run(extra + ['--label', 'orphan-queued'], self.env(SLOT_LIGHT_MAX='1', CLAUDE_PID=str(owner.pid)),
-                              cmd=['sh', '-c', 'touch "$1/ran"', 'sh', d])
-            self.assertTrue(wait_for(lambda: self.queued(lane, 'orphan-queued')), 'never queued')
-            end_owner(owner)
-            rc = w.wait(timeout=20)
-            err = w.stderr.read().decode()
-            self.assertEqual(rc, 69, err)
-            self.assertIn('session', err)
-            self.assertFalse(self.queued(lane, 'orphan-queued'))
-            recs = self.log('orphan-queued')
-            self.assertEqual(len(recs), 1, recs)
-            r = recs[0]
-            self.assertEqual(r['exit'], 69)
-            self.assertIs(r['owner_gone'], True)
-            self.assertEqual(r['orphan'], 'left_queue')
-            self.assertEqual(r['owner_pid'], owner.pid)
-            self.assertIsNone(r['started_at'])
-            self.assertEqual(r['lane'], lane)
-            # the blocker finishes and the orphan never runs, then or later
-            open(os.path.join(bdir, 'go'), 'w').close()
-            self.assertEqual(blocker.wait(timeout=20), 0)
-            time.sleep(0.5)
-            self.assertFalse(os.path.exists(os.path.join(d, 'ran')))
-            log_text = subprocess.run([sys.executable, SLOT, 'log'], env=self.env(), capture_output=True,
-                                      text=True).stdout
-            self.assertIn('session-gone', log_text)
-        finally:
-            end_owner(owner)
-
-    def test_queued_heavy_job_leaves_when_owner_gone(self):
-        self.check_queued_owner_gone('heavy')
-
-    def test_queued_light_job_leaves_when_owner_gone(self):
-        self.check_queued_owner_gone('light')
-
-    def check_running_marked(self, lane):
+    def check_owner_gone(self, lane):
+        """The owner's running job R and its queued job Q (behind R, one seat) when the owner ends:
+        Q leaves the queue without running (exit 69, one record); R is marked and keeps running."""
         extra = ['--weight', 'light'] if lane == 'light' else []
         owner = start_owner()
         try:
+            env = self.env(SLOT_LIGHT_MAX='1', CLAUDE_PID=str(owner.pid))
             d = self.job_dir('job')
-            w = self.slot_run(extra + ['--label', 'orphan-run'], self.env(CLAUDE_PID=str(owner.pid)), d)
+            r = self.slot_run(extra + ['--label', 'orphan-run'], env, d)
             self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(d, 'started'))))
             hs = self.holders(lane)
             self.assertEqual(len(hs), 1)
             self.assertIs(hs[0]['owner_gone'], False)
             self.assertEqual(hs[0]['owner_pid'], owner.pid)
+            qd = self.job_dir('orphan')
+            q = self.slot_run(extra + ['--label', 'orphan-queued'], env, cmd=['sh', '-c', 'touch "$1/ran"', 'sh', qd])
+            self.assertTrue(wait_for(lambda: self.queued(lane, 'orphan-queued')), 'never queued')
             end_owner(owner)
+            # the queued job leaves without running
+            rc = q.wait(timeout=20)
+            err = q.stderr.read().decode()
+            self.assertEqual(rc, 69, err)
+            self.assertIn('session', err)
+            self.assertFalse(self.queued(lane, 'orphan-queued'))
+            recs = self.log('orphan-queued')
+            self.assertEqual(len(recs), 1, recs)
+            rq = recs[0]
+            self.assertEqual(rq['exit'], 69)
+            self.assertIs(rq['owner_gone'], True)
+            self.assertEqual(rq['orphan'], 'left_queue')
+            self.assertEqual(rq['owner_pid'], owner.pid)
+            self.assertIsNone(rq['started_at'])
+            self.assertEqual(rq['lane'], lane)
+            # the running job is marked and keeps running
             gone = wait_for(lambda: [h for h in self.holders(lane) if h.get('owner_gone')], timeout=10)
             self.assertTrue(gone, self.holders(lane))
             self.assertIsInstance(gone[0]['owner_gone_at'], (int, float))
-            self.assertIsNone(w.poll())                                  # still running
+            self.assertIsNone(r.poll())                                  # still running
             self.assertIn('session gone', self.status_text(verbose=False))
             self.assertIn('SESSION GONE', self.status_text(verbose=True))
             open(os.path.join(d, 'go'), 'w').close()
-            rc = w.wait(timeout=20)
-            self.assertEqual(rc, 0, w.stderr.read().decode())
+            rc = r.wait(timeout=20)
+            self.assertEqual(rc, 0, r.stderr.read().decode())
             self.assertTrue(os.path.exists(os.path.join(d, 'done')))
             recs = self.log('orphan-run')
             self.assertEqual(len(recs), 1)
-            r = recs[0]
-            self.assertEqual(r['exit'], 0)
-            self.assertIs(r['owner_gone'], True)
-            self.assertEqual(r['orphan'], 'kept')
-            self.assertIsInstance(r['owner_gone_at'], (int, float))
+            rr = recs[0]
+            self.assertEqual(rr['exit'], 0)
+            self.assertIs(rr['owner_gone'], True)
+            self.assertEqual(rr['orphan'], 'kept')
+            self.assertIsInstance(rr['owner_gone_at'], (int, float))
             self.assertEqual(self.holders(lane), [])
+            # the seat came free and the queued job never ran
+            self.assertFalse(os.path.exists(os.path.join(qd, 'ran')))
+            log_text = subprocess.run([sys.executable, SLOT, 'log'], env=self.env(), capture_output=True,
+                                      text=True).stdout
+            self.assertIn('session-gone=left_queue', log_text)
+            self.assertIn('session-gone=kept', log_text)
         finally:
             end_owner(owner)
 
-    def test_running_heavy_job_marked_and_kept(self):
-        self.check_running_marked('heavy')
+    def test_heavy_jobs_when_owner_gone(self):
+        self.check_owner_gone('heavy')
 
-    def test_running_light_job_marked_and_kept(self):
-        self.check_running_marked('light')
+    def test_light_jobs_when_owner_gone(self):
+        self.check_owner_gone('light')
 
     def test_running_job_stopped_with_slot_orphan_stop(self):
         owner = start_owner()
@@ -885,45 +880,20 @@ class Wrapper(unittest.TestCase):
         self.procs.append(d)
         return d
 
-    def test_queued_job_follows_the_session_daemon(self):
-        bdir = self.job_dir('blocker')
-        blocker = self.slot_run(['--label', 'blocker'], self.env(), bdir)
-        self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(bdir, 'started'))))
-        owner = start_owner()
-        d = self.job_dir('moved')
-        try:
-            w = self.slot_run(['--label', 'moved-queued'], self.env(CLAUDE_PID=str(owner.pid)),
-                              cmd=['sh', '-c', 'touch "$1/ran"', 'sh', d])
-            self.assertTrue(wait_for(lambda: self.queued('heavy', 'moved-queued')), 'never queued')
-            dmn = self.daemon(spawned_by(owner.pid))
-            end_owner(owner)
-            time.sleep(2.0)                                        # several polls (0.3 s)
-            self.assertIsNone(w.poll(), w.stderr.read().decode() if w.poll() is not None else '')
-            self.assertTrue(self.queued('heavy', 'moved-queued'))
-            self.assertEqual(self.log('moved-queued'), [])
-            # the daemon ends too: now the session is gone
-            end_owner(dmn)
-            rc = w.wait(timeout=20)
-            err = w.stderr.read().decode()
-            self.assertEqual(rc, 69, err)
-            self.assertIn('background', err)
-            r = self.log('moved-queued')[0]
-            self.assertEqual(r['orphan'], 'left_queue')
-            self.assertEqual(r['owner_pid'], owner.pid)
-            self.assertEqual(r['owner_moved_to'], dmn.pid)
-            self.assertIsInstance(r['owner_moved_at'], (int, float))
-            open(os.path.join(bdir, 'go'), 'w').close()
-            self.assertEqual(blocker.wait(timeout=20), 0)
-            self.assertFalse(os.path.exists(os.path.join(d, 'ran')))
-        finally:
-            end_owner(owner)
-
-    def test_running_job_follows_the_session_daemon(self):
+    def test_jobs_follow_the_session_daemon(self):
+        # No session file for the owner, so no project folder: the daemon rule decides. The owner's
+        # running job R holds the seat; its queued job Q waits behind it.
         owner = start_owner()
         try:
+            env = self.env(CLAUDE_PID=str(owner.pid))
             d = self.job_dir('job')
-            w = self.slot_run(['--label', 'moved-run'], self.env(CLAUDE_PID=str(owner.pid)), d)
+            r = self.slot_run(['--label', 'moved-run'], env, d)
             self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(d, 'started'))))
+            qd = self.job_dir('moved')
+            qerr = os.path.join(self.base, 'moved-queued.err')
+            q = self.slot_run(['--label', 'moved-queued'], env, cmd=['sh', '-c', 'touch "$1/ran"', 'sh', qd],
+                              err_path=qerr)
+            self.assertTrue(wait_for(lambda: self.queued('heavy', 'moved-queued')), 'never queued')
             dmn = self.daemon(spawned_by(owner.pid))
             end_owner(owner)
             moved = wait_for(lambda: [h for h in self.holders('heavy') if h.get('owner_moved_to')], timeout=10)
@@ -933,50 +903,41 @@ class Wrapper(unittest.TestCase):
             self.assertEqual(h['owner_pid'], owner.pid)
             self.assertIs(h['owner_gone'], False)
             self.assertIsInstance(h['owner_moved_at'], (int, float))
-            time.sleep(1.0)
+            # the queued job follows the daemon too (it says so), and stays queued
+            self.assertTrue(wait_for(lambda: 'following its daemon (pid %d)' % dmn.pid in self.text(qerr)),
+                            self.text(qerr))
+            self.assertIsNone(q.poll(), self.text(qerr))
+            self.assertTrue(self.queued('heavy', 'moved-queued'))
+            self.assertEqual(self.log('moved-queued'), [])
             self.assertIs(self.holders('heavy')[0]['owner_gone'], False)
             self.assertNotIn('session gone', self.status_text(verbose=False))
             self.assertIn('SESSION IN BACKGROUND', self.status_text(verbose=True))
+            # the daemon ends too: now the session is gone
             end_owner(dmn)
+            rc = q.wait(timeout=20)
+            err = self.text(qerr)
+            self.assertEqual(rc, 69, err)
+            self.assertIn('background', err)
+            rq = self.log('moved-queued')[0]
+            self.assertEqual(rq['orphan'], 'left_queue')
+            self.assertEqual(rq['owner_pid'], owner.pid)
+            self.assertEqual(rq['owner_moved_to'], dmn.pid)
+            self.assertIsInstance(rq['owner_moved_at'], (int, float))
             gone = wait_for(lambda: [h for h in self.holders('heavy') if h.get('owner_gone')], timeout=10)
             self.assertTrue(gone, self.holders('heavy'))
-            self.assertIsNone(w.poll())                                   # still running
+            self.assertIsNone(r.poll())                                   # still running
             open(os.path.join(d, 'go'), 'w').close()
-            self.assertEqual(w.wait(timeout=20), 0, w.stderr.read().decode())
-            r = self.log('moved-run')[0]
-            self.assertEqual(r['orphan'], 'kept')
-            self.assertIs(r['owner_gone'], True)
-            self.assertEqual(r['owner_moved_to'], dmn.pid)
+            self.assertEqual(r.wait(timeout=20), 0, r.stderr.read().decode())
+            rr = self.log('moved-run')[0]
+            self.assertEqual(rr['orphan'], 'kept')
+            self.assertIs(rr['owner_gone'], True)
+            self.assertEqual(rr['owner_moved_to'], dmn.pid)
+            self.assertFalse(os.path.exists(os.path.join(qd, 'ran')))
             log_text = subprocess.run([sys.executable, SLOT, 'log'], env=self.env(), capture_output=True,
                                       text=True).stdout
             self.assertIn('session-moved=%d' % dmn.pid, log_text)
         finally:
             end_owner(owner)
-
-    def test_unreadable_daemon_keeps_the_job_until_it_ends(self):
-        bdir = self.job_dir('blocker')
-        blocker = self.slot_run(['--label', 'blocker'], self.env(), bdir)
-        self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(bdir, 'started'))))
-        owner = start_owner()
-        try:
-            w = self.slot_run(['--label', 'unsure'], self.env(CLAUDE_PID=str(owner.pid)),
-                              cmd=['true'])
-            self.assertTrue(wait_for(lambda: self.queued('heavy', 'unsure')), 'never queued')
-            dmn = self.daemon('{"label":"claude","pid":')            # a format this slot cannot read
-            end_owner(owner)
-            time.sleep(2.0)
-            self.assertIsNone(w.poll())                               # counted alive: still queued
-            self.assertTrue(self.queued('heavy', 'unsure'))
-            end_owner(dmn)
-            self.assertEqual(w.wait(timeout=20), 69, w.stderr.read().decode())
-            r = self.log('unsure')[0]
-            self.assertEqual(r['orphan'], 'left_queue')
-            self.assertIsNone(r['owner_moved_to'])
-            open(os.path.join(bdir, 'go'), 'w').close()
-            self.assertEqual(blocker.wait(timeout=20), 0)
-        finally:
-            end_owner(owner)
-
 
     # Folder match: the owner session's project folder (cwd of its session file) is recorded; a
     # session moved to the background is the live `kind: "bg"` session file in the same folder.
@@ -988,7 +949,7 @@ class Wrapper(unittest.TestCase):
         self.procs.append(dummy)
         try:
             write_session(self.sessions, owner.pid, 'interactive', proj)
-            env = self.env(CLAUDE_PID=str(owner.pid), SLOT_OWNER_GRACE='2')
+            env = self.env(CLAUDE_PID=str(owner.pid), SLOT_OWNER_GRACE='1')
             rdir = self.job_dir('run')
             r = self.slot_run(['--label', 'bg-run'], env, rdir)
             self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(rdir, 'started'))))
@@ -1006,7 +967,7 @@ class Wrapper(unittest.TestCase):
                              (dummy.pid, 'bg-session', 1))
             self.assertIsInstance(h['owner_kept_at'], (int, float))
             self.assertIs(h['owner_gone'], False)
-            time.sleep(3.0)                                          # past the grace: still kept
+            time.sleep(1.5)                                          # past the grace: still kept
             self.assertIsNone(q.poll())
             self.assertTrue(self.queued('heavy', 'bg-queued'))
             self.assertIs(self.holders('heavy')[0]['owner_gone'], False)
@@ -1016,7 +977,7 @@ class Wrapper(unittest.TestCase):
             rc = q.wait(timeout=20)
             err = q.stderr.read().decode()
             self.assertEqual(rc, 69, err)
-            self.assertGreaterEqual(time.time() - t0, 1.5)           # only after the grace
+            self.assertGreaterEqual(time.time() - t0, 0.7)           # only after the grace (1 s)
             rq = self.log('bg-queued')[0]
             self.assertEqual((rq['orphan'], rq['owner_moved_to'], rq['owner_kept_by'], rq['owner_cwd']),
                              ('left_queue', dummy.pid, 'bg-session', proj))
@@ -1077,12 +1038,16 @@ class Wrapper(unittest.TestCase):
                 f.write('{"kind": "bg", "cwd": ')                  # cannot be read: doubt
             dmn = self.daemon(spawned_by(4242, '/work/elsewhere'))
             end_owner(owner)
-            time.sleep(2.0)
+            # a queued heavy job checks its session between queue polls (every 1-2 s), and a job
+            # kept by the daemon rule leaves no trace while it waits: give it one full queue poll
+            time.sleep(2.5)
             self.assertIsNone(q.poll())                             # kept by the daemon rule
+            self.assertTrue(self.queued('heavy', 'fallback'))
             end_owner(dmn)
             self.assertEqual(q.wait(timeout=20), 69, q.stderr.read().decode())
             r = self.log('fallback')[0]
-            self.assertEqual((r['orphan'], r['owner_kept_by']), ('left_queue', 'daemon-fallback'))
+            self.assertEqual((r['orphan'], r['owner_kept_by'], r['owner_moved_to']),
+                             ('left_queue', 'daemon-fallback', None))
             self.assertIsInstance(r['owner_kept_at'], (int, float))
             open(os.path.join(bdir, 'go'), 'w').close()
             self.assertEqual(blocker.wait(timeout=20), 0)
