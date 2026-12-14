@@ -1,0 +1,1137 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Muitos agentes, um notebook</title>
+<meta name="claude:search" content="Uma apresentação em inglês e português, com um seletor EN/PT, sobre o slot, um plugin open source do Claude Code que funciona como fila de jobs da máquina inteira: testes, builds e pushes rodam um de cada vez enquanto várias sessões e agentes trabalham em paralelo. Os slides passam para o lado como uma palestra, com animações de fila, núcleos de CPU, um antes e depois e um terminal simulado do slot status numa janela de macOS.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Condensed:wght@700;800&family=Instrument+Sans:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a talk to fellow developers
+   IDEA an annual-report style deck where each slide is one finding, and the queue moves on screen
+   PICTURE per slide: the live ticket queue, 42 processes vs one queue (Sem/Com slot switch), a ticket travelling the flow, CI going green
+   COLOUR light: Claude's palette (ivory, slate ink, Claude orange); dark: the slot terminal's palette, sun/moon switch top right
+   TYPE Sofia Sans Condensed 800 + Instrument Sans, mono for commands
+   LAYOUT title left and picture right on a laptop; title, picture, notes stacked on a phone */
+:root{color-scheme:light;--bg:#f0eee6;--ink:#141413;--mute:#5e5d59;--line:#dcd9cf;--red:#d97757;--tint:#f5e0d7;--busy:#edc3b2;--stripe:#e39478;--codek:#e8a487;--on:#fff;--term:#141110;--termink:#efe8e3}
+/* dark mode: the slot terminal's palette, switched from the bottom bar */
+:root[data-mode=dark]{color-scheme:dark;--bg:#1e1e2e;--ink:#cdd6f4;--mute:#a6adc8;--line:#45475a;--red:#f5c2e7;--tint:#3d3350;--busy:#5b4a6e;--stripe:#e4a8d4;--codek:#f5c2e7;--on:#1e1e2e;--term:#11111b;--termink:#cdd6f4}
+/* dark mode: a soft terminal glow on the accent pieces */
+:root[data-mode=dark] .peek{box-shadow:0 0 22px -6px var(--red)}
+:root[data-mode=dark] .peek i{box-shadow:0 0 10px 2px var(--red)}
+:root[data-mode=dark] .huge,:root[data-mode=dark] .big{text-shadow:0 0 34px color-mix(in srgb,var(--red) 55%,transparent)}
+:root[data-mode=dark] .board{box-shadow:0 0 80px -10px color-mix(in srgb,var(--red) 60%,transparent)}
+:root[data-mode=dark] .st.seat,:root[data-mode=dark] .token,:root[data-mode=dark] .tix .run,:root[data-mode=dark] .vs button[aria-pressed=true],:root[data-mode=dark] .minis button[aria-current=true]{box-shadow:0 0 22px -4px var(--red)}
+:root[data-mode=dark] .core i{box-shadow:0 0 9px 1px color-mix(in srgb,var(--red) 70%,transparent)}
+:root[data-mode=dark] .mode .knob{box-shadow:0 0 14px -2px var(--red)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+/* phones: no double-tap zoom on quick taps (pinch zoom still works) */
+html,button,a{touch-action:manipulation}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Instrument Sans",system-ui,sans-serif;overflow:hidden}
+h1,h2{font-family:"Sofia Sans Condensed","Arial Narrow",sans-serif;font-weight:800;line-height:1.02;letter-spacing:-.02em;margin:0 0 .45em}
+h1{font-size:clamp(44px,7vw,96px)}
+h2{font-size:clamp(32px,4.4vw,60px);max-width:17ch}
+p{margin:0 0 .8em;max-width:48ch}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.86em}
+.deck{display:flex;height:100%;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none}
+.deck::-webkit-scrollbar{display:none}
+.slide{flex:0 0 100%;height:100%;scroll-snap-align:start;overflow-y:auto;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:clamp(24px,4vw,64px);align-items:center;padding:clamp(28px,5vh,64px) max(5vw,16px,env(safe-area-inset-right,0px)) 84px max(5vw,16px,env(safe-area-inset-left,0px))}
+.slide.wide{grid-template-columns:minmax(0,1fr)}
+.lede{font-size:clamp(18px,1.6vw,21px);color:var(--mute)}
+ul.pts{list-style:none;padding:0;margin:0;display:grid;gap:12px;max-width:50ch}
+ul.pts li{padding-left:22px;position:relative}
+ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;height:3px;background:var(--red)}
+.src{font-size:14px;color:var(--mute);margin-top:18px}
+.nav{position:fixed;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px max(5vw,16px) calc(10px + env(safe-area-inset-bottom,0px));background:color-mix(in srgb,var(--bg) 92%,transparent);border-top:1px solid var(--line)}
+.nav button{font:600 15px "Instrument Sans",sans-serif;min-height:44px;min-width:112px;padding:0 18px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);cursor:pointer}
+.nav button:hover{border-color:var(--red)}
+.nav button:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.mode{position:relative;width:78px;height:40px;border-radius:20px;border:1px solid var(--line);background:var(--bg);padding:0;cursor:pointer;flex:none}
+.mode .knob{position:absolute;top:3px;left:3px;width:34px;height:32px;border-radius:16px;background:var(--red);transition:transform .25s ease}
+.mode[aria-checked=true] .knob{transform:translateX(38px)}
+.mode svg{position:absolute;top:50%;width:18px;height:18px;margin-top:-9px;color:var(--mute);transition:color .25s}
+.mode .sun{left:11px}.mode .moon{right:11px}
+.mode[aria-checked=false] .sun,.mode[aria-checked=true] .moon{color:var(--on)}
+.mode:hover{border-color:var(--red)}
+.mode:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.lang{display:inline-flex;border:1px solid var(--line);border-radius:20px;padding:3px;background:var(--bg);height:40px;flex:none}
+.lang button{font:600 13px "Instrument Sans",sans-serif;min-width:38px;padding:0 10px;border:0;border-radius:16px;background:transparent;color:var(--mute);cursor:pointer;transition:background .25s,color .25s}
+.lang button[aria-pressed=true]{background:var(--red);color:var(--on)}
+.lang:hover{border-color:var(--red)}
+.lang button:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.count{font-variant-numeric:tabular-nums;color:var(--mute);font-size:14px}
+.minis{flex:1;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:2px}
+.minis::-webkit-scrollbar{display:none}
+.minis button{flex:1 1 0;min-width:44px;max-width:150px;height:44px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--mute);font:600 12px/1.2 "Instrument Sans",sans-serif;text-align:left;display:grid;align-content:center;cursor:pointer;overflow:hidden}
+.minis button b{font:800 15px/1 "Sofia Sans Condensed",sans-serif;color:var(--ink)}
+.minis button span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.minis button:hover{border-color:var(--red)}
+.minis button[aria-current=true]{background:var(--red);border-color:var(--red);color:var(--on)}
+.minis button[aria-current=true] b{color:var(--on)}
+.minis button:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+/* entrance: anything with .rise slides up when its slide is shown */
+.rise{opacity:0;transform:translateY(18px);transition:opacity .5s ease,transform .5s ease;transition-delay:calc(var(--i,0)*120ms)}
+.on .rise{opacity:1;transform:none}
+/* title board: a live queue */
+.board{background:var(--red);align-self:stretch;margin:calc(-1*clamp(28px,5vh,64px)) calc(-1*max(5vw,16px)) -84px 0;display:grid;align-content:center;justify-items:center;padding:40px 24px}
+.tks{display:grid;gap:12px;width:min(100%,400px);height:268px;align-content:start;overflow:hidden}
+.tk{position:relative;overflow:hidden;border:3px solid var(--on);border-radius:8px;padding:12px 16px;color:var(--on);font-weight:600;display:flex;justify-content:space-between;gap:12px;height:56px;align-items:center;transition:transform .45s ease,opacity .45s ease}
+.tk em{font-style:normal;position:relative;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tk small{font-weight:400;white-space:nowrap;position:relative}
+.tk.run{background:var(--on);color:var(--red)}
+.tk .fill{position:absolute;inset:0;background:var(--tint);transform-origin:left;transform:scaleX(0);animation:fill var(--dur,2.8s) linear forwards}
+.tk.out{transform:translateX(120%);opacity:0}
+.tk.in{animation:in .45s ease}
+.board p{color:var(--on);font-weight:600;margin:16px 0 0;text-align:center}
+@keyframes fill{to{transform:scaleX(1)}}
+@keyframes in{from{transform:translateY(30px);opacity:0}}
+/* 42 */
+.huge{font-family:"Sofia Sans Condensed",sans-serif;font-weight:800;font-size:clamp(110px,15vw,210px);line-height:.85;color:var(--red);letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.hugecap{font-weight:600;margin:6px 0 20px}
+.wait{display:flex;flex-wrap:wrap;gap:7px;min-height:60px;align-content:flex-end;margin-bottom:10px}
+.wait i,.core i{width:16px;height:16px;border-radius:50%;background:var(--ink);display:block}
+.wait i{opacity:0;transform:scale(.2);transition:opacity .3s,transform .3s;transition-delay:calc(900ms + var(--i)*45ms)}
+.go .wait i{opacity:1;transform:none}
+.cores{display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:6px}
+.core{border:2px solid var(--ink);border-radius:6px;height:52px;display:grid;place-items:center;background:var(--tint)}
+.core i{background:var(--red);transform:translateY(-70px);opacity:0;transition:transform .5s cubic-bezier(.3,1.5,.6,1),opacity .2s;transition-delay:calc(var(--i)*60ms)}
+.go .core i{transform:none;opacity:1}
+.go .core{animation:busy 1.2s ease-in-out 1.4s infinite alternate}
+.vs{display:inline-flex;border:1px solid var(--line);border-radius:22px;padding:3px;margin-bottom:18px;background:var(--bg)}
+.vs button{font:600 15px "Instrument Sans",sans-serif;min-height:38px;padding:0 18px;border:0;border-radius:19px;background:transparent;color:var(--mute);cursor:pointer;transition:background .25s,color .25s}
+.vs button[aria-pressed=true]{background:var(--red);color:var(--on)}
+.vs button:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.pile{display:grid}
+.pile>*{grid-area:1/1}
+.go:not(.calm) .wait i{animation:jit .28s steps(2) infinite alternate;animation-delay:calc(var(--i)*-41ms)}
+.go:not(.calm) .core i{animation:jit .22s steps(2) infinite alternate;animation-delay:calc(var(--i)*-53ms)}
+.go:not(.calm) .core{animation-duration:.45s}
+@keyframes jit{to{translate:2px -2px}}
+#cpu.calm .wait i{opacity:0;transform:translateY(-24px) scale(.3);transition-delay:calc(var(--i)*14ms)}
+.sq{display:flex;flex-wrap:wrap;gap:8px;align-content:flex-end;padding-bottom:10px}
+.sq span{border:2px solid var(--ink);border-radius:6px;padding:4px 10px;font-size:14px;font-weight:600;opacity:0;transform:translateX(-24px);transition:opacity .4s,transform .4s;transition-delay:calc(500ms + var(--i)*150ms)}
+.sq span small{display:block;font-weight:400;color:var(--mute);font-size:12px}
+#cpu.calm .sq span{opacity:1;transform:none}
+#cpu.calm .core{animation:none;background:var(--tint);border-color:var(--red);transition:border-color .4s}
+.legend{display:flex;justify-content:space-between;gap:12px;font-size:14px;color:var(--mute);margin-top:8px}
+@keyframes busy{to{background:var(--busy)}}
+.reset *{transition:none!important}
+.note{border-left:3px solid var(--red);padding-left:14px;font-size:16px}
+/* flow */
+.flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:28px;align-items:stretch}
+.st{border:2px solid var(--ink);border-radius:10px;padding:14px 12px;position:relative;display:grid;align-content:start;gap:8px;background:var(--bg)}
+.st:not(.seat)::after{content:"→";position:absolute;right:-24px;top:50%;transform:translateY(-50%);color:var(--red);font-weight:800;font-size:22px}
+.st b{font-size:15px}
+.st small{color:var(--mute);font-size:14px}
+.st.seat{background:var(--red);border-color:var(--red);color:var(--on)}
+.st.seat small{color:var(--on)}
+.flow{position:relative;padding-bottom:64px}
+.st{transition:transform .3s ease,box-shadow .3s ease}
+.st.here{transform:translateY(-8px);box-shadow:0 10px 0 -4px var(--tint)}
+.token{position:absolute;left:0;bottom:6px;white-space:nowrap;background:var(--red);color:var(--on);border-radius:8px;padding:8px 14px;font-weight:600;font-size:15px;opacity:0;pointer-events:none}
+.token::before{content:"";position:absolute;left:50%;top:-9px;margin-left:-7px;border:7px solid transparent;border-top:0;border-bottom:9px solid var(--red)}
+@keyframes hop{0%,20%,100%{transform:none;box-shadow:none}8%{transform:translateY(-8px);box-shadow:0 10px 0 -4px var(--tint)}}
+.dots{display:flex;flex-wrap:wrap;gap:6px}
+.dots i{width:16px;height:16px;border-radius:50%;background:var(--ink)}
+.dots i.r{background:var(--red)}
+.lock{margin-top:22px;border-left:3px solid var(--red);padding-left:14px}
+/* job kinds */
+.kinds{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.kind{border:2px solid var(--red);border-radius:10px;padding:20px;display:grid;align-content:start;gap:4px}
+.kind.light{border-color:var(--ink)}
+.kind h3{font:800 clamp(30px,3.2vw,44px)/1 "Sofia Sans Condensed",sans-serif;margin:0 0 8px;color:var(--red)}
+.kind.light h3{color:var(--ink)}
+.kind .seats{margin:0 0 10px;font-weight:600;font-size:15px}
+.kind ul{margin:0 0 14px;padding-left:18px;display:grid;gap:4px}
+.kind pre{margin:0;font-size:13px}
+/* details */
+.det{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17em),1fr));gap:22px 28px;margin-top:10px}
+.det div{border-top:3px solid var(--red);padding-top:12px}
+.det h3{font:800 clamp(22px,2vw,28px)/1.1 "Sofia Sans Condensed",sans-serif;margin:0 0 6px}
+.det p{margin:0;font-size:16px}
+/* CI strip */
+.ci{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin:-6px 0 22px}
+.cil{font-size:15px;color:var(--mute)}
+.ci ul{list-style:none;display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0}
+.ci li{display:flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:16px;padding:4px 12px 4px 8px;font:13px "JetBrains Mono",monospace;transition:border-color .3s}
+.ci li i{width:15px;height:15px;border-radius:50%;border:2px solid var(--mute);border-top-color:transparent;animation:spin .8s linear infinite;position:relative;flex:none}
+.ci li.ok{border-color:#2da44e88}
+.ci li.ok i{animation:pop .3s ease;border:0;background:#2da44e}
+.ci li.ok i::after{content:"";position:absolute;left:5px;top:2.5px;width:3px;height:7px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pop{from{transform:scale(.4)}}
+/* install steps */
+.steps{list-style:none;counter-reset:st;padding:0;margin:0 0 18px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19em),1fr));gap:16px}
+.steps li{counter-increment:st;border:1px solid var(--line);border-radius:10px;padding:16px 18px;display:grid;align-content:start;gap:8px}
+.steps h3{margin:0;font:800 22px/1.1 "Sofia Sans Condensed",sans-serif}
+.steps h3::before{content:counter(st);display:inline-grid;place-items:center;width:28px;height:28px;margin-right:10px;border-radius:50%;background:var(--red);color:var(--on);font-size:17px;vertical-align:2px}
+.steps pre{margin:0;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.steps p{margin:0;font-size:15px}
+.steps .path{font-weight:600}
+/* rules viewer */
+.rulebar{display:flex;gap:8px;margin-bottom:10px}
+.rulebar button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:20px;background:var(--bg);color:var(--ink);cursor:pointer}
+.rulebar button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.rulebar button:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+pre.rules{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;min-height:300px}
+pre.rules .k{color:var(--codek)}pre.rules .v{color:#a6e3a1}pre.rules .p{color:#8f8782}pre.rules .c{color:#8f8782;font-style:italic}
+/* lanes */
+.lane{border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
+.lane h4{margin:0 0 10px;font-size:15px;display:flex;justify-content:space-between;gap:8px}
+.lane h4 em{font-style:normal;color:var(--mute);font-weight:400}
+.tix{display:flex;flex-wrap:wrap;gap:8px}
+.tix div{border:2px solid var(--ink);border-radius:6px;padding:6px 10px;font-size:14px}
+.tix div small{display:block;color:var(--mute);font-size:13px}
+.tix .run{border-color:var(--red);color:var(--on);background:repeating-linear-gradient(-45deg,var(--red) 0 14px,var(--stripe) 14px 28px);background-size:40px 40px}
+.on .tix .run{animation:stripes 1s linear infinite}
+.tix .run small{color:var(--on)}
+.tix .arrow{border:0;padding:6px 0;color:var(--mute)}
+@keyframes stripes{to{background-position:40px 0}}
+/* code + shot */
+pre{background:var(--term);color:var(--termink);border-radius:10px;padding:16px 18px;overflow-x:auto;font:15px/1.6 "JetBrains Mono",monospace;margin:0 0 16px}
+pre .c{color:#8f8782}pre .k{color:var(--codek)}
+.caret::after{content:"▋";color:var(--codek);animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.shot{width:100%;display:block}
+.kwin{border-radius:12px;overflow:hidden;background:#1e1e2e;border:1px solid #00000040;box-shadow:0 24px 50px -24px #141110aa,0 0 0 .5px #0006}
+.kwin .shot{padding:10px 10px 12px}
+/* timeline */
+.tl{list-style:none;margin:0;padding:0 0 0 22px;border-left:3px solid var(--red);display:grid;gap:16px}
+.tl li{position:relative}
+.tl li::before{content:"";position:absolute;left:-31px;top:.35em;width:15px;height:15px;border-radius:50%;background:var(--bg);border:3px solid var(--red)}
+.tl li.rel::before{background:var(--red)}
+.tl b{display:block}
+.tl span{color:var(--mute);font-size:15px}
+.big{font-family:"Sofia Sans Condensed",sans-serif;font-weight:800;font-size:clamp(28px,3.4vw,44px);color:var(--red);line-height:1.1;font-variant-numeric:tabular-nums}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));gap:18px;margin:8px 0 24px}
+.facts div{border-top:3px solid var(--red);padding-top:8px}
+.facts small{display:block;color:var(--mute);font-size:14px}
+.peeks{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));right:max(16px,env(safe-area-inset-right,0px));z-index:5;display:flex;gap:8px}
+.peek{font:600 14px "Instrument Sans",sans-serif;min-height:40px;width:148px;justify-content:center;white-space:nowrap;padding:0 14px;border:1px solid var(--line);border-radius:20px;background:var(--bg);color:var(--ink);cursor:pointer;display:flex;align-items:center;gap:8px}
+.peek:hover{border-color:var(--red)}
+.peek:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.peek i{width:9px;height:9px;border-radius:50%;background:var(--red);animation:blink 1.6s steps(1) infinite}
+dialog.view{border:0;padding:0;background:transparent;max-width:min(1280px,96vw);width:100%;overflow:visible;max-height:none;user-select:none;-webkit-user-select:none}
+dialog.view .titlebar,dialog.view .tabbar{cursor:grab;touch-action:none}
+dialog.view.dragging .titlebar,dialog.view.dragging .tabbar{cursor:grabbing}
+.sim{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#585b70 transparent;margin:0;background:transparent;color:#cdd6f4;padding:clamp(10px,1.4vw,18px) clamp(12px,1.6vw,20px) clamp(14px,2vw,26px);font:500 clamp(9px,1.32vw,17px)/1.5 "JetBrains Mono",ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.sim b{font-weight:700}
+dialog.view .menubar{position:fixed;left:0;right:0;top:0;height:28px;display:flex;justify-content:space-between;align-items:center;padding:0 max(14px,env(safe-area-inset-right,0px)) 0 max(14px,env(safe-area-inset-left,0px));background:rgba(12,14,20,.55);color:#f5f5f7;font:500 13.5px -apple-system,BlinkMacSystemFont,"Instrument Sans",sans-serif;z-index:3;white-space:nowrap;overflow:hidden}
+.mleft,.mright{display:flex;align-items:center;gap:18px}
+.mleft .apple{font-size:16px;margin-right:2px}
+.mleft b{font-weight:700}
+.batt{display:flex;align-items:center;gap:6px}
+.clock{font-variant-numeric:tabular-nums}
+@media(max-width:700px){.mleft span:not(.apple){display:none}.batt span{display:none}}
+dialog.view::backdrop{background:#05070c url(wallpaper.jpg) center/cover no-repeat}
+.win{display:flex;flex-direction:column;height:min(820px,calc(100svh - 96px));border-radius:12px;overflow:hidden;background:rgba(30,30,46,.86);border:1px solid #ffffff2e;box-shadow:0 30px 80px -20px #000c,0 0 0 .5px #000}
+.titlebar{flex:none;position:relative;height:30px;display:flex;align-items:center;justify-content:center;background:rgba(58,58,72,.92);border-bottom:1px solid #00000059}
+.lights{position:absolute;left:12px;top:0;bottom:0;display:flex;align-items:center;gap:8px}
+.lights .l{width:12px;height:12px;border-radius:50%;display:block;padding:0;min-height:0;border:0}
+.lights .r{background:#ff5f57;cursor:pointer}.lights .y{background:#febc2e}.lights .g{background:#28c840}
+.lights button.g{cursor:pointer}
+.lights .r:focus-visible,.lights .g:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.wtitle{font:600 13px -apple-system,BlinkMacSystemFont,"Instrument Sans",sans-serif;color:#d9d9e0}
+.tabbar{flex:none;display:flex;align-items:stretch;height:26px;background:rgba(17,17,27,.9);font:italic 700 clamp(11px,1.05vw,14px)/26px "JetBrains Mono",ui-monospace,monospace}
+.ktab{background:#cba6f7;color:#11111b;padding:0 26px 0 14px;clip-path:polygon(0 0,100% 0,calc(100% - 12px) 100%,0 100%)}
+.kplus{color:#a6adc8;padding:0 18px 0 10px;font-style:normal;background:#313244;margin-left:-8px;clip-path:polygon(12px 0,100% 0,calc(100% - 12px) 100%,0 100%)}
+dialog.view[open] .menubar{animation:mb .45s cubic-bezier(.2,.8,.2,1) .12s backwards}
+@keyframes mb{from{transform:translateY(-100%)}}
+dialog.view[open]::backdrop{animation:bin .28s ease}
+dialog.view.closing .menubar{animation:bout .4s ease forwards}
+dialog.view.closing::backdrop{animation:bout .4s ease forwards}
+.genie{position:fixed;inset:0;pointer-events:none;z-index:2}
+.genie>div{position:absolute;overflow:hidden;transform-origin:50% 50%}
+.genie-gl{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2}
+@keyframes bin{from{opacity:0}}
+@keyframes bout{to{opacity:0}}
+dialog.view img{width:100%;display:block;border-radius:10px}
+.cmenu{position:fixed;z-index:4;min-width:190px;padding:5px;border-radius:8px;background:rgba(40,40,52,.94);border:1px solid #ffffff26;box-shadow:0 10px 30px -6px #000b;display:flex;flex-direction:column}
+dialog.view .cmenu button{display:flex;align-items:center;gap:9px;min-height:26px;padding:0 10px;border:0;border-radius:5px;background:transparent;color:#f5f5f7;font:500 13.5px -apple-system,BlinkMacSystemFont,"Instrument Sans",sans-serif;text-align:left;cursor:default}
+dialog.view .cmenu button:hover,dialog.view .cmenu button:focus-visible{background:#3b6fe0;outline:0}
+.credit{position:fixed;right:max(14px,env(safe-area-inset-right,0px));bottom:calc(10px + env(safe-area-inset-bottom,0px));margin:0;font:500 11px -apple-system,BlinkMacSystemFont,"Instrument Sans",sans-serif;color:#ffffff73;pointer-events:none}
+.cmenu .dot{width:9px;height:9px;border-radius:50%;flex:none}
+.cmenu .lt{background:#94e2d5}.cmenu .hv{background:#f5c2e7}
+dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;padding:0 16px;border:1px solid #ffffff66;border-radius:6px;background:#11111bb3;color:#fff;cursor:pointer}
+@media(max-width:860px){.slide{grid-template-columns:minmax(0,1fr);align-content:start}.board{margin:0;border-radius:10px;align-self:auto;padding:28px}h2{max-width:none}}
+@media(max-width:640px){.token{display:none}.flow{padding-bottom:0}.on .st{animation:hop 4s ease-in-out infinite;animation-delay:calc(var(--i)*1s)}.kinds{grid-template-columns:minmax(0,1fr)}.flow{grid-template-columns:minmax(0,1fr);gap:26px}.st:not(.seat)::after{content:"↓";right:auto;left:50%;top:auto;bottom:-25px;transform:translateX(-50%)}.core{height:40px}.wait i,.core i{width:12px;height:12px}}
+@media(max-width:480px){.nav button{padding:0 12px;min-width:96px}}
+@media(max-width:760px){.minis button span{display:none}.minis button{place-items:center;text-align:center}.count{display:none}}
+::view-transition-old(root),::view-transition-new(root){animation-duration:.28s}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.rise,.wait i,.core i{opacity:1;transform:none}}
+/* phones and narrow windows: clear the floating controls on top and the bar at the bottom */
+@media(max-width:860px){.slide{padding-top:calc(72px + env(safe-area-inset-top,0px));padding-bottom:calc(92px + env(safe-area-inset-bottom,0px))}}
+@media(max-width:600px){.minis{display:none}.nav .count{display:block;flex:1;text-align:center}.sim{font-size:11px}}
+.facts small{overflow-wrap:anywhere}
+</style>
+
+<div class="peeks"><div class="lang" role="group" aria-label="Idioma" data-en-aria="Language"><button type="button" data-lang="pt" aria-pressed="true">PT</button><button type="button" data-lang="en" aria-pressed="false">EN</button></div><button type="button" class="mode" id="mode" role="switch" aria-checked="false" aria-label="Modo escuro" title="Modo escuro"><span class="knob"></span><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></g></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1z"/></svg></button><button class="peek" id="peek" type="button" title="Mostrar a fila ao vivo (tecla F)" data-en-title="Show the live queue (F key)"><i></i><span data-en="See the queue">Ver a fila</span></button></div>
+<dialog class="view" id="view" aria-label="slot status">
+  <div class="menubar" aria-hidden="true">
+    <span class="mleft"><span class="apple">&#xF8FF;</span><b>kitty</b><span>Shell</span><span>Edit</span><span>Window</span><span>Help</span></span>
+    <span class="mright">
+      <svg viewBox="0 0 24 18" width="18" height="14"><path fill="currentColor" d="M12 15.2l2.6 2.6L12 18l-2.6-.2zM12 10.6c2 0 3.8.8 5.1 2.1l-1.6 1.6a5 5 0 0 0-7 0l-1.6-1.6A7.2 7.2 0 0 1 12 10.6zm0-5c3.4 0 6.4 1.3 8.7 3.5l-1.6 1.6A10 10 0 0 0 12 7.8a10 10 0 0 0-7.1 2.9L3.3 9.1A12.3 12.3 0 0 1 12 5.6zm0-5c4.8 0 9.1 1.9 12 4.9l-1.6 1.6A14.6 14.6 0 0 0 12 2.8 14.6 14.6 0 0 0 1.6 7.1L0 5.5C2.9 2.5 7.2.6 12 .6z"/></svg>
+      <span class="batt"><span>100%</span><svg viewBox="0 0 28 14" width="26" height="13"><rect x=".7" y=".7" width="23.6" height="12.6" rx="3.5" fill="none" stroke="currentColor" stroke-opacity=".5"/><rect x="2.5" y="2.5" width="20" height="9" rx="2" fill="currentColor"/><path d="M25.8 4.8v4.4a2.4 2.4 0 0 0 0-4.4z" fill="currentColor" fill-opacity=".5"/></svg></span>
+      <span class="clock" id="clock"></span>
+    </span>
+  </div>
+  <p class="credit">Photo: Pexels</p>
+  <div class="cmenu" id="cmenu" role="menu" hidden><button type="button" role="menuitem" id="addLight"><i class="dot lt"></i>Add light job</button><button type="button" role="menuitem" id="addHeavy"><i class="dot hv"></i>Add heavy job</button></div>
+  <div class="win">
+    <div class="titlebar"><span class="lights"><button type="button" class="l r" id="winClose" aria-label="Fechar" data-en-aria="Close"></button><i class="l y"></i><button type="button" class="l g" id="winZoom" aria-label="Fechar" data-en-aria="Close"></button></span><span class="wtitle">slot status</span></div>
+    <div class="tabbar"><span class="ktab">slot status</span><span class="kplus">+</span></div>
+    <pre class="sim" id="sim" aria-label="Simulação ao vivo do slot status" data-en-aria="Live simulation of slot status"></pre>
+  </div>
+</dialog>
+
+<main class="deck" id="deck" tabindex="-1">
+
+<section class="slide" aria-label="Título" data-en-aria="Title">
+  <div>
+    <h1 class="rise" data-en="Many agents, one laptop">Muitos agentes, um notebook</h1>
+    <p class="lede rise" style="--i:1" data-en="&lt;b&gt;slot&lt;/b&gt; is a job queue for Claude Code. Many sessions and agents work in parallel, but tests, builds and pushes run one at a time, across the whole machine."><b>slot</b> é uma fila de jobs para o Claude Code. Várias sessões e agentes trabalham em paralelo, mas testes, builds e pushes rodam um de cada vez, na máquina inteira.</p>
+    <p class="src rise" style="--i:2" data-en="Henzo Gomes">Henzo Gomes</p>
+  </div>
+  <div class="board">
+    <div class="tks" id="tks"></div>
+    <p data-en="one heavy job at a time">um job heavy por vez</p>
+  </div>
+</section>
+
+<section class="slide" aria-label="O problema" data-en-aria="The problem">
+  <div>
+    <h2 class="rise" data-en="Four agents testing at once pushed the load average to 42">Quatro agentes testando juntos levaram o load average a 42</h2>
+    <p class="rise" style="--i:1" data-en="Four agents once ran git hooks and test suites at the same time. Every run got slower, memory went to swap and pushes timed out.">Uma vez, quatro agentes rodaram git hooks e suítes de teste ao mesmo tempo. Todo run ficou mais lento, a memória foi para o swap e os pushes estouraram o tempo.</p>
+    <p class="rise" style="--i:2" data-en="On Unix, load average is not a percentage. It is how many processes are running or waiting for their turn on the CPU (on Linux, also the ones waiting on the disk), averaged over the last minute. The machine had 11 cores, so 11 already means a full machine. At 42, each core had almost 4 processes fighting for a turn, and about 31 sat waiting.">No Unix, load average não é porcentagem. É quantos processos estão rodando ou esperando a vez na CPU (no Linux, também os que esperam o disco), na média do último minuto. A máquina tinha 11 núcleos, então 11 já é a máquina cheia. Com 42, cada núcleo tinha quase 4 processos disputando a vez, e uns 31 ficavam parados esperando.</p>
+    <p class="note rise" style="--i:3" data-en="What about 100%? In Unix &lt;code&gt;top&lt;/code&gt;, 100% is a single core. With 11 cores, the whole machine goes up to 1,100%.">E os 100%? No <code>top</code> do Unix, 100% é um núcleo só. Com 11 núcleos, a máquina inteira vai até 1.100%.</p>
+  </div>
+  <div>
+    <div class="vs" role="group" aria-label="Comparar" data-en-aria="Compare"><button type="button" id="vsOff" aria-pressed="true" data-en="Without slot">Sem slot</button><button type="button" id="vsOn" aria-pressed="false" data-en="With slot">Com slot</button></div>
+    <div id="cpu">
+    <div class="huge" id="n42">42</div>
+    <div class="hugecap" id="cap42">processos querendo CPU ao mesmo tempo</div>
+    <div class="pile"><div class="wait" id="wait"></div><div class="sq" id="sq"><span style="--i:0">api integration tests<small>queued</small></span><span style="--i:1">web test suite<small>queued</small></span><span style="--i:2">docs build<small>queued</small></span></div></div>
+    <div class="cores" id="cores"></div>
+    <div class="legend"><span id="lg1">31 esperando</span><span id="lg2">11 núcleos, 11 rodando</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="slide" aria-label="Como funciona" data-en-aria="How it works">
+  <div>
+    <h2 class="rise" data-en="One seat, one queue">Uma vaga, uma fila</h2>
+    <ul class="pts">
+      <li class="rise" style="--i:1" data-en="Every heavy command goes through the front door: &lt;code&gt;slot run&lt;/code&gt;.">Todo comando heavy entra pela frente: <code>slot run</code>.</li>
+      <li class="rise" style="--i:2" data-en="Whoever holds the seat runs. The others wait in the queue, using no CPU.">Quem tem a vaga roda. Os outros esperam na fila, sem gastar CPU.</li>
+      <li class="rise" style="--i:3" data-en="When the job ends, the next one in the queue starts right away.">Quando o job termina, o próximo da fila começa na hora.</li>
+    </ul>
+    <p class="lock rise" style="--i:4" data-en="The seat is a file lock (&lt;code&gt;flock&lt;/code&gt;) held by the slot process. If it dies, even with &lt;code&gt;kill -9&lt;/code&gt;, the operating system frees the seat. Nothing gets stuck.">A vaga (o <em>seat</em>, no slot) é um file lock (<code>flock</code>) do processo do slot. Se ele morre, até com <code>kill -9</code>, o sistema operacional libera a vaga. Nada fica preso.</p>
+  </div>
+  <div class="flow">
+    <div class="st" style="--i:0"><b data-en="Sessions and agents">Sessões e agentes</b><div class="dots"><i></i><i></i><i class="r"></i><i></i><i></i><i></i><i></i></div><small data-en="3 sessions, 7 agents">3 sessões, 7 agentes</small></div>
+    <div class="st" style="--i:1"><b>slot run</b><small data-en="records the job and its estimate">registra o job e a estimativa</small></div>
+    <div class="st" style="--i:2"><b>Queue</b><small data-en="shortest job first">menor job primeiro</small></div>
+    <div class="st seat" style="--i:3"><b>Seat</b><small data-en="git push, tests, build">git push, testes, build</small></div>
+    <div class="token" id="token" aria-hidden="true">push feature/x</div>
+  </div>
+</section>
+
+<section class="slide" aria-label="Tipos de job" data-en-aria="Job types">
+  <div>
+    <h2 class="rise" data-en="Two kinds of job: heavy and light">Dois tipos de job: heavy e light</h2>
+    <p class="rise" style="--i:1" data-en="slot only needs to know one thing about each job: is it heavy on the machine or not?">O slot só precisa saber uma coisa de cada job: ele pesa na máquina ou não?</p>
+    <ul class="pts">
+      <li class="rise" style="--i:2" data-en="&lt;b&gt;heavy&lt;/b&gt; is the default. When in doubt, heavy."><b>heavy</b> é o padrão. Na dúvida, heavy.</li>
+      <li class="rise" style="--i:3" data-en="&lt;b&gt;light&lt;/b&gt; is for lint and small unit tests: under about 2 minutes and no containers. Mark it with &lt;code&gt;--weight light&lt;/code&gt;."><b>light</b> é para lint e testes unitários pequenos: menos de uns 2 minutos e sem containers. Marca com <code>--weight light</code>.</li>
+      <li class="rise" style="--i:4" data-en="Some jobs turn light on their own: &lt;code&gt;yarn install&lt;/code&gt;, vitest on 1 to 3 files, and whatever the team lists in &lt;code&gt;rules.json&lt;/code&gt;.">Alguns jobs viram light sozinhos: <code>yarn install</code>, vitest com 1 a 3 arquivos, e o que o time listar no <code>rules.json</code>.</li>
+      <li class="rise" style="--i:5" data-en="A light job that runs past 3 minutes shows as &lt;code&gt;LIGHT-OVERRUN&lt;/code&gt;: the label was wrong. It is never killed.">Um job light que passa de 3 minutos aparece como <code>LIGHT-OVERRUN</code>: o rótulo estava errado. Ele nunca é morto.</li>
+    </ul>
+  </div>
+  <div class="kinds">
+    <div class="kind rise" style="--i:2"><h3>heavy</h3><p class="seats" data-en="1 seat: one at a time, across the whole machine">1 seat: um por vez, na máquina inteira</p><ul><li data-en="full test suites">suítes de teste completas</li><li data-en="builds and typecheck">builds e typecheck</li><li data-en="tests with Docker or Testcontainers">testes com Docker ou Testcontainers</li><li data-en="pushes whose hook runs tests">pushes cujo hook roda testes</li></ul><pre>slot run -- yarn test</pre></div>
+    <div class="kind light rise" style="--i:3"><h3>light</h3><p class="seats" data-en="2 seats: they run beside the heavy one, while memory is healthy">2 seats: rodam ao lado do heavy, enquanto a memória está folgada</p><ul><li>lint: eslint, ruff, black</li><li data-en="small unit tests">testes unitários pequenos</li><li data-en="commits whose hook only runs lint">commits cujo hook só roda lint</li></ul><pre>slot run --weight light \
+  -- ruff check .</pre></div>
+  </div>
+</section>
+
+<section class="slide" aria-label="Quem vai primeiro" data-en-aria="Who goes first">
+  <div>
+    <h2 class="rise" data-en="Who goes first">Quem vai primeiro</h2>
+    <ul class="pts">
+      <li class="rise" style="--i:1" data-en="The job with the shortest expected time goes first: its &lt;code&gt;--est&lt;/code&gt;, or the median of past runs of the same kind.">O job com menor tempo previsto vai primeiro: o <code>--est</code>, ou a mediana dos runs anteriores do mesmo tipo.</li>
+      <li class="rise" style="--i:2" data-en="A job that has waited 10 minutes goes ahead. Nobody waits forever.">Quem já esperou 10 minutos passa na frente. Ninguém espera para sempre.</li>
+      <li class="rise" style="--i:3" data-en="Full suites go as &lt;code&gt;batch&lt;/code&gt;, behind the pushes.">Suítes completas vão como <code>batch</code>, atrás dos pushes.</li>
+      <li class="rise" style="--i:4" data-en="What blocks a merge can go as &lt;code&gt;urgent&lt;/code&gt;. It never interrupts a running job.">O que bloqueia um merge pode ir como <code>urgent</code>. Nunca interrompe quem já está rodando.</li>
+    </ul>
+  </div>
+  <div>
+    <div class="lane rise" style="--i:2"><h4>Heavy lane <em>1 seat</em></h4><div class="tix"><div class="run">api tests (unit)<small>running · est 4 min</small></div><div class="arrow">←</div><div>push feature/search-filter<small>est 1 min 30</small></div><div>web test suite<small>batch · est 12 min</small></div></div></div>
+    <div class="lane rise" style="--i:3"><h4>Light lane <em>2 seats</em></h4><div class="tix"><div class="run">lint web<small>running</small></div><div class="run">ruff data<small>running</small></div><div class="arrow">←</div><div>typecheck docs<small>est 40 s</small></div></div></div>
+    <p class="src" data-en="Example queue, with made-up jobs.">Fila de exemplo, com jobs inventados.</p>
+  </div>
+</section>
+
+<section class="slide" aria-label="Usando o slot" data-en-aria="Using slot">
+  <div>
+    <h2 class="rise" data-en="One line per job">Uma linha por job</h2>
+    <pre class="rise" style="--i:1"><span id="typed"></span><span class="caret"></span></pre>
+    <ul class="pts">
+      <li class="rise" style="--i:2" data-en="A startup hook teaches every session the rules. Nobody has to memorise anything.">Um hook de início ensina as regras para cada sessão. Ninguém precisa decorar nada.</li>
+      <li class="rise" style="--i:3" data-en="A guard warns when a heavy command skips the queue.">Um guard avisa quando um comando heavy fura a fila.</li>
+      <li class="rise" style="--i:4" data-en="&lt;code&gt;/slot:status&lt;/code&gt; shows who runs, who waits, and each job&#x27;s peak CPU and memory."><code>/slot:status</code> mostra quem roda, quem espera e o pico de CPU e memória de cada job.</li>
+    </ul>
+  </div>
+  <div class="rise kwin" style="--i:3"><div class="titlebar"><span class="lights"><i class="l r"></i><i class="l y"></i><i class="l g"></i></span><span class="wtitle">slot status</span></div><div class="tabbar"><span class="ktab">slot status</span><span class="kplus">+</span></div><img class="shot" src="slot-status.png" alt="slot status num terminal: jobs rodando nas duas lanes, as duas queues e os jobs terminados com espera, tempo de execução, pico de memória e pico de CPU" data-en-alt="slot status in a terminal: jobs running in both lanes, both queues, and finished jobs with wait, run time, peak memory and peak CPU"></div>
+</section>
+
+<section class="slide" aria-label="Regras do time" data-en-aria="Team rules">
+  <div>
+    <h2 class="rise" data-en="The team&#x27;s rules live in one file">As regras do time ficam num arquivo</h2>
+    <p class="rise" style="--i:1" data-en="The code knows nothing about your project. What belongs to the team lives in &lt;code&gt;~/.config/slot/rules.json&lt;/code&gt;.">O código não sabe nada do seu projeto. O que é do time fica em <code>~/.config/slot/rules.json</code>.</p>
+    <ul class="pts">
+      <li class="rise" style="--i:2" data-en="&lt;code&gt;auto_light&lt;/code&gt;: jobs that look heavy, but we measured them and they are short. A &lt;code&gt;git push&lt;/code&gt; is heavy by default, because the hook usually runs tests and typecheck. In the &lt;code&gt;data-pipeline&lt;/code&gt; repo, the hook only runs ruff, black and gitleaks, seconds of work. With the rule, that push goes to the light lane on its own and doesn&#x27;t wait behind a 12-minute suite."><code>auto_light</code>: jobs que parecem heavy, mas a gente mediu e são curtos. Um <code>git push</code> é heavy por padrão, porque o hook costuma rodar testes e typecheck. No repo <code>data-pipeline</code>, o hook só roda ruff, black e gitleaks, segundos de trabalho. Com a regra, esse push vai sozinho para a light lane e não espera atrás de uma suíte de 12 minutos.</li>
+      <li class="rise" style="--i:3" data-en="&lt;code&gt;refuse&lt;/code&gt;: commands we already know will fail. Without the rule, they would wait their turn in the queue, sometimes for minutes, only to break in the first second. With it, slot answers &lt;code&gt;NOT QUEUED&lt;/code&gt; right away, with the message on how to fix it. Example: &lt;code&gt;push.mjs&lt;/code&gt; only takes branch names and always pushes to origin, so it refuses &lt;code&gt;push.mjs origin&lt;/code&gt; itself as soon as it starts."><code>refuse</code>: comandos que a gente já sabe que vão falhar. Sem a regra, eles esperariam a vez na fila, às vezes por minutos, só para quebrar no primeiro segundo. Com ela, o slot responde <code>NOT QUEUED</code> na hora, com a mensagem de como corrigir. Exemplo: o <code>push.mjs</code> só aceita nomes de branch e sempre faz push para o origin, então ele mesmo recusa <code>push.mjs origin</code> assim que começa.</li>
+      <li class="rise" style="--i:4" data-en="&lt;code&gt;/slot:stats&lt;/code&gt; analyses waits by lane, session and kind of job. &lt;code&gt;/slot:doctor&lt;/code&gt; checks the installation."><code>/slot:stats</code> analisa as esperas por lane, sessão e tipo de job. <code>/slot:doctor</code> confere a instalação.</li>
+    </ul>
+  </div>
+  <div class="rise rulebox" style="--i:2">
+  <div class="rulebar"><button type="button" id="ruleEx" aria-pressed="true" data-en="Example">Exemplo</button><button type="button" id="ruleMine" aria-pressed="false" data-en="My rules">As minhas regras</button></div>
+  <pre class="rules" id="rulesPre"></pre>
+  <script type="text/plain" id="rulesMine">// ~/.config/slot/rules.json (o meu)
+{
+  "uses": {
+    "host": ["web-app"],
+    "containers": ["api", "data-pipeline"]
+  },
+  "auto_light": [
+    {"argv": ["git", "push"], "cwd": "data-pipeline", "kind": "data-pipeline push (hook runs ruff/black/gitleaks)"}
+  ],
+  "refuse": [
+    {"argv": ["push.mjs", "origin"],
+     "message": "push.mjs takes branch names only and always pushes to origin; drop the 'origin' argument (it would refuse at once after waiting in line)"}
+  ]
+}</script>
+  <script type="text/plain" id="rulesEx">// ~/.config/slot/rules.json
+{
+  "auto_light": [
+    {"argv": ["git", "push"],
+     "cwd": "my-data-pipeline",
+     "kind": "push do data (hook só roda lint)"}
+  ],
+  "refuse": [
+    {"argv": ["deploy.sh", "--prod"],
+     "message": "use o pipeline"}
+  ]
+}</script>
+  <script type="text/plain" id="rulesEx-en">// ~/.config/slot/rules.json
+{
+  "auto_light": [
+    {"argv": ["git", "push"],
+     "cwd": "my-data-pipeline",
+     "kind": "data push (hook only runs lint)"}
+  ],
+  "refuse": [
+    {"argv": ["deploy.sh", "--prod"],
+     "message": "use the pipeline"}
+  ]
+}</script>
+  </div>
+</section>
+
+<section class="slide wide" aria-label="Detalhes" data-en-aria="Details">
+  <div>
+    <h2 class="rise" data-en="Details that make a difference">Detalhes que fazem diferença</h2>
+    <div class="det">
+      <div class="rise" style="--i:1"><h3 data-en="Transparent">Transparente</h3><p data-en="The exit code, stdout and stderr are the command&#x27;s own. &lt;code&gt;slot run -- yarn test&lt;/code&gt; behaves like &lt;code&gt;yarn test&lt;/code&gt;.">Exit code, stdout e stderr são do próprio comando. <code>slot run -- yarn test</code> se comporta como <code>yarn test</code>.</p></div>
+      <div class="rise" style="--i:2"><h3 data-en="Nested hooks don&#x27;t deadlock">Hooks aninhados não travam</h3><p data-en="A pre-push hook that calls &lt;code&gt;slot run&lt;/code&gt; inside a job that already holds a seat runs at once.">Um pre-push hook que chama <code>slot run</code> dentro de um job que já tem seat roda na hora.</p></div>
+      <div class="rise" style="--i:3"><h3 data-en="Dead session, clean queue">Sessão morta, fila limpa</h3><p data-en="If the Claude session dies, its queued job leaves without running (exit 69). One that was already running shows as &lt;code&gt;session gone&lt;/code&gt;.">Se a sessão do Claude morre, o job dela que estava na fila sai sem rodar (exit 69). O que já rodava aparece como <code>session gone</code>.</p></div>
+      <div class="rise" style="--i:4"><h3 data-en="Knows when the machine slept">Sabe quando a máquina dormiu</h3><p data-en="Waits and run times leave out sleep. While a job runs, the machine stays awake: &lt;code&gt;caffeinate&lt;/code&gt; on macOS, &lt;code&gt;systemd-inhibit&lt;/code&gt; on Linux.">Esperas e tempos descontam o sono. Enquanto um job roda, a máquina não dorme: <code>caffeinate</code> no macOS, <code>systemd-inhibit</code> no Linux.</p></div>
+      <div class="rise" style="--i:5"><h3 data-en="The guard can block">O guard pode bloquear</h3><p data-en="With &lt;code&gt;SLOT_GUARD=deny&lt;/code&gt;, a heavy command outside the queue is blocked instead of only warned about.">Com <code>SLOT_GUARD=deny</code>, um comando heavy fora da fila é bloqueado em vez de só avisado.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="slide wide" aria-label="Open source" data-en-aria="Open source">
+  <div>
+    <h2 class="rise" data-en="slot is open source">O slot é open source</h2>
+    <div class="facts">
+      <div class="rise" style="--i:1"><span class="big" data-en="1 file">1 arquivo</span><small data-en="Python, standard library only">Python, só a biblioteca padrão</small></div>
+      <div class="rise" style="--i:2"><span class="big" id="n307" data-count="307" data-after="ci">307</span><small data-en="tests, about 2 minutes">testes, uns 2 minutos</small></div>
+      <div class="rise" style="--i:3"><span class="big" data-en="2 systems">2 sistemas</span><small data-en="macOS and Linux">macOS e Linux</small></div>
+      <div class="rise" style="--i:4"><span class="big">MIT</span><small>github.com/henzogomes/claude-slot</small></div>
+    </div>
+    <div class="ci rise" style="--i:5"><span class="cil" data-en="GitHub Actions, on every push and pull request:">GitHub Actions, a cada push e pull request:</span><ul id="ci"><li><i></i>version</li><li><i></i>linux · py3.10</li><li><i></i>linux · py3.12</li><li><i></i>linux · py3.14</li><li><i></i>linux · py3.15</li><li><i></i>linux · py3.9</li><li><i></i>macOS · py3.12</li></ul></div>
+    <ol class="steps">
+      <li class="rise" style="--i:6"><h3 data-en="Install">Instalar</h3><pre>/plugin marketplace add henzogomes/claude-slot
+/plugin install slot@claude-slot
+/reload-plugins</pre></li>
+      <li class="rise" style="--i:7"><h3 data-en="Turn on auto-update">Ligar o auto-update</h3><p data-en="It comes off for marketplaces like this one. Without it, you stay on the version you installed.">Vem desligado para marketplaces como este. Sem ele, você fica na versão que instalou.</p><p class="path" data-en="&lt;code&gt;/plugin&lt;/code&gt; → Marketplaces → &lt;code&gt;claude-slot&lt;/code&gt; → turn on auto-update"><code>/plugin</code> → Marketplaces → <code>claude-slot</code> → ligar auto-update</p></li>
+      <li class="rise" style="--i:8"><h3 data-en="Check">Conferir</h3><pre>/slot:doctor</pre><p data-en="Shows which slot runs, whether there is a &lt;code&gt;rules.json&lt;/code&gt;, and what the machine offers.">Mostra qual slot roda, se há <code>rules.json</code> e o que a máquina oferece.</p></li>
+    </ol>
+    <p class="rise" style="--i:9" data-en="Questions?">Perguntas?</p>
+  </div>
+</section>
+
+</main>
+
+<nav class="nav" aria-label="Slides">
+  <button id="prev" type="button" data-en="Previous">Anterior</button>
+  <div class="minis" id="minis"></div>
+    <span class="count" id="count">1 / 8</span>
+  <button id="next" type="button" data-en="Next">Próximo</button>
+</nav>
+
+<script>
+function makeSim(el) {
+  // A simulated `slot status`: 1 heavy seat, 2 light seats, shortest estimate first,
+  // a heavy job that waited 40 s goes ahead (the real rule is 10 min), batch jobs last.
+  const C = {dim: '#9399b2', heavy: '#f5c2e7', light: '#94e2d5', cont: '#89b4fa', ok: '#a6e3a1', bad: '#f38ba8', busy: '#f9e2af'};
+  const SC = {'api-tests': '#f9e2af', 'web-app': '#fab387', 'docs-site': '#f5c2e7', 'release': '#94e2d5', 'mobile-app': '#cba6f7'};
+  const POOL = [
+    ['api-tests', 'code/api', 'api integration tests', 'heavy', 120, 14, 'containers', 0, '2.2G', '685%'],
+    ['web-app', 'code/web-app', 'push feature/search-filter', 'heavy', 60, 8, 'host', 0, '1.1G', '412%'],
+    ['docs-site', 'code/docs', 'docs build', 'heavy', 120, 10, 'containers', 0, '690M', '260%'],
+    ['release', 'code/api', 'full test suite', 'heavy', 900, 22, 'containers', 1, '3.1G', '948%'],
+    ['web-app', 'code/web-app', 'web-app typecheck', 'heavy', 60, 7, 'host', 0, '1.2G', '299%'],
+    ['release', 'code/api', 'push release/2.5', 'heavy', 60, 9, 'host', 0, '796M', '378%'],
+    ['mobile-app', 'code/mobile', 'mobile unit tests', 'heavy', 180, 12, 'host', 0, '1.4G', '512%'],
+    ['web-app', 'code/web-app', 'lint web-app', 'light', 20, 5, '', 0, '329M', '96%'],
+    ['docs-site', 'code/docs', 'markdown lint', 'light', 10, 4, '', 0, '120M', '41%'],
+    ['api-tests', 'code/api', 'api unit tests (changed files)', 'light', 40, 6, '', 0, '768M', '180%'],
+    ['docs-site', 'code/docs', 'docs link check', 'light', 5, 3, '', 0, '130M', '22%'],
+    ['mobile-app', 'code/mobile', 'ruff scripts', 'light', 10, 3, '', 0, '210M', '64%']
+  ].map(([session, where, job, lane, est, dur, uses, batch, mem, cpu]) => ({session, where, job, lane, est, dur, uses, batch, mem, cpu}));
+  const pick = name => ({...POOL.find(p => p.job === name), waited: 0, ran: 0});
+  let st, timer = null, tick = 0, failFlip = 0;
+  const reset = () => {
+    const now = new Date();
+    const hm = m => { const d = new Date(now - m * 60000); return d.toTimeString().slice(0, 5); };
+    st = {
+      heavy: [{...pick('api integration tests'), ran: 3}],
+      light: [{...pick('lint web-app'), ran: 2}, {...pick('markdown lint'), ran: 1}],
+      hq: [{...pick('push feature/search-filter'), waited: 4}, {...pick('docs build'), waited: 3}, {...pick('full test suite'), waited: 3}],
+      lq: [{...pick('api unit tests (changed files)'), waited: 2}],
+      done: [
+        ['api-tests', 'api integration tests', 'heavy', 'ok', 0, 13, '2.2G', '685%', hm(1)],
+        ['release', 'push release/2.4', 'heavy', 'ok', 18, 9, '796M', '378%', hm(1)],
+        ['web-app', 'web-app typecheck', 'heavy', 'exit 2', 10, 7, '1.2G', '299%', hm(2)],
+        ['api-tests', 'api unit tests', 'heavy', 'ok', 0, 11, '768M', '568%', hm(2)],
+        ['docs-site', 'docs link check', 'light', 'ok', 0, 3, '130M', '22%', hm(2)],
+        ['web-app', 'lint web-app', 'light', 'ok', 0, 4, '329M', '96%', hm(2)]
+      ]
+    };
+    tick = 0;
+  };
+  const dur = s => s < 60 ? s + 's' : Math.floor(s / 60) + 'm' + (s % 60 ? String(s % 60).padStart(2, '0') : '');
+  const c = (t, w, col, opt = {}) => {
+    t = String(t); const pad = opt.r ? t.padStart(w) : t.padEnd(w);
+    const body = col ? `<span style="color:${col}">${pad.replace(t, opt.b ? `<b>${t}</b>` : t)}</span>` : (opt.b ? pad.replace(t, `<b>${t}</b>`) : pad);
+    return body;
+  };
+  const sess = s => c(`[${s}]`, 14, SC[s]);
+  const finish = (j) => {
+    let result = 'ok';
+    if (j.job === 'web-app typecheck') result = (failFlip++ % 2) ? 'ok' : 'exit 2';
+    st.done.unshift([j.session, j.job, j.lane, result, j.waited, j.ran, j.mem, j.cpu, new Date().toTimeString().slice(0, 5)]);
+    st.done.length = 6;
+  };
+  const nextHeavy = () => {
+    if (!st.hq.length) return null;
+    const aged = st.hq.filter(j => j.waited >= 40).sort((a, b) => b.waited - a.waited)[0];
+    const order = [...st.hq].sort((a, b) => (a.batch - b.batch) || (a.est - b.est));
+    const j = aged || order[0];
+    st.hq.splice(st.hq.indexOf(j), 1);
+    return j;
+  };
+  const arrive = () => {
+    const busy = new Set([...st.heavy, ...st.light, ...st.hq, ...st.lq].map(j => j.job));
+    const free = POOL.filter(p => !busy.has(p.job));
+    if (!free.length) return;
+    const p = free[(tick * 7) % free.length];
+    if (p.lane === 'heavy' && st.hq.length < 4) st.hq.push({...p, waited: 0, ran: 0});
+    if (p.lane === 'light' && st.lq.length < 2) st.lq.push({...p, waited: 0, ran: 0});
+  };
+  let addN = 0;
+  const add = lane => {
+    const busy = new Set([...st.heavy, ...st.light, ...st.hq, ...st.lq].map(j => j.job));
+    const opts = POOL.filter(p => p.lane === lane);
+    const free = opts.filter(p => !busy.has(p.job));
+    const p = (free.length ? free : opts)[addN++ % (free.length || opts.length)];
+    const q = lane === 'heavy' ? st.hq : st.lq;
+    if (q.length >= 8) return;
+    q.push({...p, waited: 0, ran: 0, fresh: 4});
+    draw();
+  };
+  const step = () => {
+    tick++;
+    [...st.hq, ...st.lq].forEach(j => { if (j.fresh) j.fresh--; });
+    for (const lane of ['heavy', 'light']) {
+      st[lane] = st[lane].filter(j => { j.ran++; if (j.ran >= j.dur) { finish(j); return false; } return true; });
+    }
+    st.hq.forEach(j => j.waited++); st.lq.forEach(j => j.waited++);
+    if (!st.heavy.length) { const j = nextHeavy(); if (j) { j.ran = 0; st.heavy.push(j); } }
+    while (st.light.length < 2 && st.lq.length) { const j = st.lq.shift(); j.ran = 0; st.light.push(j); }
+    if (tick % 4 === 0) arrive();
+    draw();
+  };
+  const seat = (n, max, col, name) => `<b style="color:${col}">${name}</b> <span style="color:${C.busy}">${n >= max ? `${n}/${max} busy` : `${max - n}/${max} free`}</span>`;
+  const draw = () => {
+    const now = new Date();
+    const day = now.toLocaleDateString('en-US', {weekday: 'short'});
+    const L = [];
+    L.push(`<b>slot</b> · ${day} ${now.toTimeString().slice(0, 5)} · ${seat(st.heavy.length, 1, C.heavy, 'heavy')} · ${seat(st.light.length, 2, C.light, 'light')}`, '');
+    const run = [...st.heavy, ...st.light];
+    L.push(`<b>RUNNING</b>${run.length ? '' : ' · nothing'}`);
+    if (run.length) {
+      L.push('  ' + c('lane', 7, C.dim) + c('session', 14, C.dim) + c('job', 31, C.dim) + c('running', 8, C.dim, {r: 1}) + '  ' + c('uses', 12, C.dim) + c('where', 14, C.dim));
+      run.forEach(j => L.push('  ' + c(j.lane, 7, C[j.lane]) + sess(j.session) + c(j.job, 31, null, {b: 1}) + c(dur(j.ran), 8, null, {r: 1}) + '  ' + c(j.uses, 12, C.cont) + c(j.where, 14, C.dim)));
+    }
+    L.push('');
+    const queue = (title, col, q, why, wide) => {
+      L.push(`<b style="color:${col}">${title}</b>` + (q.length ? ` · ${q.length} waiting <span style="color:${C.dim}">· ${why}</span>` : ' · empty'));
+      if (!q.length) { L.push(''); return; }
+      L.push('  ' + c('#', 3, C.dim) + c('session', 14, C.dim) + c('job', 31, C.dim) + c('waited', 7, C.dim, {r: 1}) + c('est', 6, C.dim, {r: 1}) + '  ' + c('uses', 12, C.dim) + c('where', 14, C.dim));
+      q.forEach((j, i) => L.push('  ' + c(i + 1, 3, C.dim) + sess(j.session) + c(j.job, 31) + c(dur(j.waited), 7, null, {r: 1}) + c(dur(j.est), 6, null, {r: 1}) + '  ' + c(j.uses, 12, j.uses === 'containers' ? C.cont : null) + c(j.where, 14, C.dim) + (j.batch ? c('batch', 6, C.dim) : '') + (j.fresh ? `<b style="color:${C.ok}">← novo</b>` : '')));
+      L.push('');
+    };
+    const hq = [...st.hq].sort((a, b) => (a.batch - b.batch) || (a.est - b.est));
+    queue('HEAVY QUEUE', C.heavy, hq, st.heavy.length ? 'a heavy job is running' : 'starting next', 1);
+    queue('LIGHT QUEUE', C.light, st.lq, `${st.light.length} light jobs running (max 2)`, 0);
+    L.push(`<b>RECENTLY FINISHED</b> <span style="color:${C.dim}">· last ${st.done.length}</span>`);
+    L.push('  ' + c('ended', 7, C.dim) + c('session', 14, C.dim) + c('job', 31, C.dim) + c('lane', 7, C.dim) + c('result', 8, C.dim) + c('waited', 7, C.dim, {r: 1}) + c('ran', 6, C.dim, {r: 1}) + c('peak mem', 10, C.dim, {r: 1}) + c('peak cpu', 10, C.dim, {r: 1}));
+    st.done.forEach(([s, job, lane, res, w, r, mem, cpu, at]) => L.push('  ' + c(at, 7, C.dim) + sess(s) + c(job, 31) + c(lane, 7, C[lane]) + c(res, 8, res === 'ok' ? C.ok : C.bad) + c(dur(w), 7, null, {r: 1}) + c(dur(r), 6, null, {r: 1}) + c(mem, 10, null, {r: 1}) + c(cpu, 10, null, {r: 1})));
+    L.push('', `<span style="color:${C.dim}">refreshing every 1s · simulação, jobs inventados · Esc para fechar</span>`);
+    el.innerHTML = L.join('\n');
+  };
+  reset(); draw();
+  return {
+    start() { if (timer) return; reset(); draw(); timer = setInterval(step, 1000); },
+    stop() { clearInterval(timer); timer = null; },
+    resume() { if (!timer) timer = setInterval(step, 1000); },
+    add
+  };
+}
+{
+  document.documentElement.lang = 'pt-BR';
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // language: the page is written in Portuguese and switches to English at load unless the viewer
+  // picked Portuguese before (kept in localStorage); T() picks the text set from code
+  let lang = 'pt', savedLang = null;
+  try { savedLang = localStorage.getItem('deck-lang'); } catch (e) {}
+  const T = (pt, en) => lang === 'en' ? en : pt;
+
+  // 42 slide: 31 waiting processes, 11 running on the cores
+  document.getElementById('wait').innerHTML = Array.from({length: 31}, (_, i) => `<i style="--i:${i}"></i>`).join('');
+  document.getElementById('cores').innerHTML = Array.from({length: 11}, (_, i) => `<div class="core"><i style="--i:${i}"></i></div>`).join('');
+
+  // title board: a live queue, one heavy job at a time
+  const jobs = [['api tests (unit)', '4 min'], ['push feature/search-filter', '1 min 30'], ['web test suite', '12 min'], ['typecheck docs', '40 s'], ['build web', '3 min'], ['push fix/login-timeout', '1 min'], ['data tests', '6 min']];
+  const tks = document.getElementById('tks');
+  let head = 0;
+  const ticket = (j, run, fresh) => `<div class="tk${run ? ' run' : ''}${fresh ? ' in' : ''}">${run ? '<span class="fill"></span>' : ''}<em>${j[0]}</em><small>${run ? 'running' : 'queued · est ' + j[1]}</small></div>`;
+  const paint = fresh => { tks.innerHTML = [0, 1, 2, 3].map(k => ticket(jobs[(head + k) % jobs.length], k === 0, fresh && k === 3)).join(''); };
+  paint(false);
+  if (!still) setInterval(() => {
+    const first = tks.firstElementChild;
+    if (first) first.classList.add('out');
+    setTimeout(() => { head = (head + 1) % jobs.length; paint(true); }, 450);
+  }, 3250);
+
+  // typed command
+  const cmd = 'slot run --label "push feature/x" \\\n  --est 90 -- git push';
+  const typed = document.getElementById('typed');
+  let typing = null;
+  const type = () => {
+    clearInterval(typing);
+    if (still) { typed.textContent = cmd; return; }
+    let n = 0; typed.textContent = '';
+    typing = setInterval(() => { typed.textContent = cmd.slice(0, ++n); if (n >= cmd.length) clearInterval(typing); }, 38);
+  };
+
+  // count-ups
+  const countTo = (el, from, to, dur = 1400) => {
+    if (still) { el.textContent = to; return; }
+    const t0 = performance.now(), me = (el._run = (el._run || 0) + 1);
+    const step = t => { if (el._run !== me) return; const p = Math.min(1, (t - t0) / dur); el.textContent = Math.round(from + (to - from) * (1 - (1 - p) ** 3)); if (p < 1) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  };
+  const countUp = el => countTo(el, 0, +el.dataset.count);
+
+  // 42 picture: replays every few seconds while its slide is shown
+  const cpu = document.getElementById('cpu');
+  const n42 = document.getElementById('n42');
+  n42.dataset.count = 42;
+  let cpuTimer = null;
+  const vsOff = document.getElementById('vsOff'), vsOn = document.getElementById('vsOn');
+  const cap42 = document.getElementById('cap42'), lg1 = document.getElementById('lg1'), lg2 = document.getElementById('lg2');
+  const play42 = () => {
+    cpu.classList.add('reset'); cpu.classList.remove('go', 'calm'); void cpu.offsetWidth; cpu.classList.remove('reset');
+    requestAnimationFrame(() => { cpu.classList.add('go'); countUp(n42); });
+  };
+  // "Sem slot": the 42 replays every few seconds; "Com slot": one heavy job, the rest wait in the queue
+  const vsText = on => {
+    cap42.innerHTML = on ? T('como o <code>slot status</code> mostra: <b>heavy 1/1 busy</b>, um job heavy por vez', 'as <code>slot status</code> shows it: <b>heavy 1/1 busy</b>, one heavy job at a time') : T('processos querendo CPU ao mesmo tempo', 'processes wanting the CPU at the same time');
+    lg1.textContent = on ? T('exemplo: 3 jobs esperando no slot, não na CPU', 'example: 3 jobs waiting in slot, not on the CPU') : T('31 esperando', '31 waiting');
+    lg2.textContent = on ? T('jobs light ainda podem rodar ao lado', 'light jobs can still run beside it') : T('11 núcleos, 11 rodando', '11 cores, 11 running');
+  };
+  const setVs = on => {
+    clearInterval(cpuTimer);
+    vsOff.setAttribute('aria-pressed', !on); vsOn.setAttribute('aria-pressed', on);
+    vsText(on);
+    if (on) {
+      cpu.classList.add('go', 'calm');
+      n42._run = (n42._run || 0) + 1;
+      n42.textContent = '1/1';
+      if (!still) n42.animate([{opacity: 0, transform: 'translateY(16px)'}, {opacity: 1, transform: 'none'}], {duration: 450, easing: 'ease-out'});
+      return;
+    }
+    play42();
+    if (!still) cpuTimer = setInterval(() => { if (cpu.closest('.slide').classList.contains('on')) play42(); else clearInterval(cpuTimer); }, 7000);
+  };
+  const loop42 = () => setVs(false);
+  vsOff.addEventListener('click', () => setVs(false));
+  vsOn.addEventListener('click', () => setVs(true));
+
+  // open-source slide: the 7 CI jobs go green one by one, then the test count runs up
+  const ciItems = [...document.querySelectorAll('#ci li')];
+  const n307 = document.getElementById('n307');
+  let ciTimers = [];
+  const runCI = () => {
+    ciTimers.forEach(clearTimeout); ciTimers = [];
+    if (still) { ciItems.forEach(li => li.classList.add('ok')); n307.textContent = 307; return; }
+    ciItems.forEach(li => li.classList.remove('ok'));
+    n307.textContent = 0;
+    const at = [700, 1150, 1450, 1700, 2000, 2450, 3200];
+    ciItems.forEach((li, i) => ciTimers.push(setTimeout(() => li.classList.add('ok'), at[i])));
+    ciTimers.push(setTimeout(() => countUp(n307), 3400));
+  };
+
+  // flow slide: a ticket travels Sessões → slot run → Queue → Seat
+  const flow = document.querySelector('.flow');
+  const token = document.getElementById('token');
+  const stations = [...flow.querySelectorAll('.st')];
+  let flowTimers = [], flowAnim = null;
+  const runFlow = () => {
+    flowTimers.forEach(clearTimeout); flowTimers = [];
+    if (flowAnim) flowAnim.cancel();
+    stations.forEach(x => x.classList.remove('here'));
+    if (still || getComputedStyle(token).display === 'none') return;
+    const fr = flow.getBoundingClientRect(), tw = token.offsetWidth;
+    const xs = stations.map(st => { const r = st.getBoundingClientRect(); return r.left - fr.left + r.width / 2 - tw / 2; });
+    const start = xs[0] - 90;
+    const T = 5200, stops = [.14, .34, .56, .78];
+    const E = 'cubic-bezier(.45,0,.25,1)';
+    const frames = [{transform: `translateX(${start}px)`, opacity: 0, offset: 0, easing: E}];
+    xs.forEach((x, i) => { frames.push({transform: `translateX(${x}px)`, opacity: 1, offset: stops[i]}); frames.push({transform: `translateX(${x}px)`, opacity: 1, offset: Math.min(stops[i] + .1, .9), easing: E}); });
+    frames.push({transform: `translateX(${xs[3]}px) translateY(-40px) scale(.6)`, opacity: 0, offset: 1});
+    flowAnim = token.animate(frames, {duration: T, fill: 'forwards'});
+    stops.forEach((o, i) => {
+      flowTimers.push(setTimeout(() => { stations.forEach(x => x.classList.remove('here')); stations[i].classList.add('here'); }, o * T));
+    });
+    flowTimers.push(setTimeout(() => stations.forEach(x => x.classList.remove('here')), .98 * T));
+    flowTimers.push(setTimeout(() => { if (flow.closest('.slide').classList.contains('on')) runFlow(); }, T + 700));
+  };
+
+  // rules viewer: example or the author's own file, highlighted
+  const esc = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const hl = t => esc(t).replace(/(\/\/[^\n]*)|("(?:\\.|[^"\\])*")(\s*:)?|([{}\[\],])/g, (m, c, str, colon, p) =>
+    c ? `<span class="c">${c}</span>` : str ? (colon ? `<span class="k">${str}</span><span class="p">${colon}</span>` : `<span class="v">${str}</span>`) : `<span class="p">${p}</span>`);
+  const rulesPre = document.getElementById('rulesPre');
+  const raw = id => { const d = document.createElement('textarea'); d.innerHTML = document.getElementById(id).textContent; return d.value.replace(/<\\\//g, '</'); };
+  let rulesMineShown = false;
+  const showRules = mine => {
+    rulesMineShown = mine;
+    rulesPre.innerHTML = hl(raw(mine ? 'rulesMine' : (lang === 'en' ? 'rulesEx-en' : 'rulesEx')).replace('(o meu)', lang === 'en' ? '(mine)' : '(o meu)'));
+    document.getElementById('ruleEx').setAttribute('aria-pressed', !mine);
+    document.getElementById('ruleMine').setAttribute('aria-pressed', mine);
+  };
+  document.getElementById('ruleEx').addEventListener('click', () => showRules(false));
+  document.getElementById('ruleMine').addEventListener('click', () => showRules(true));
+  showRules(false);
+
+  // light / dark
+  const modeBtn = document.getElementById('mode');
+  const setMode = dark => {
+    if (dark) document.documentElement.dataset.mode = 'dark'; else delete document.documentElement.dataset.mode;
+    modeBtn.setAttribute('aria-checked', dark);
+    modeBtn.title = dark ? T('Modo claro', 'Light mode') : T('Modo escuro', 'Dark mode');
+    modeBtn.setAttribute('aria-label', modeBtn.title);
+    try { localStorage.setItem('deck-mode', dark ? 'dark' : 'light'); } catch (e) {}
+  };
+  modeBtn.addEventListener('click', () => setMode(modeBtn.getAttribute('aria-checked') !== 'true'));
+  let savedMode = 'light';
+  try { savedMode = localStorage.getItem('deck-mode') || 'light'; } catch (e) {}
+  setMode(savedMode === 'dark');
+
+  // deck navigation and per-slide entrance
+  const deck = document.getElementById('deck');
+  const slides = [...deck.querySelectorAll('.slide')];
+  const count = document.getElementById('count');
+  const minis = document.getElementById('minis');
+  let cur = 0;
+  const go = i => { cur = Math.max(0, Math.min(slides.length - 1, i)); slides[cur].scrollIntoView({behavior: still ? 'auto' : 'smooth', inline: 'start', block: 'nearest'}); };
+  const buildMinis = () => {
+    if (minis.children.length === slides.length) { [...minis.children].forEach((b, i) => { const l = slides[i].getAttribute('aria-label'); b.title = l; b.querySelector('span').textContent = l; }); return; }
+    minis.innerHTML = slides.map((sl, i) => `<button type="button" data-i="${i}" title="${sl.getAttribute('aria-label')}"><b>${i + 1}</b><span>${sl.getAttribute('aria-label')}</span></button>`).join(''); };
+  buildMinis();
+  minis.addEventListener('click', e => { const b = e.target.closest('button'); if (b) go(+b.dataset.i); });
+  const show = () => {
+    count.textContent = `${cur + 1} / ${slides.length}`;
+    minis.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-current', i === cur));
+  };
+  const enter = s => {
+    s.classList.add('on');
+    s.querySelectorAll('[data-count]:not(#n42):not([data-after])').forEach(countUp);
+    if (s.contains(typed)) type();
+    if (s.contains(cpu)) loop42();
+    if (s.contains(n307)) runCI();
+    if (s.contains(flow)) runFlow();
+  };
+  const io = new IntersectionObserver(es => {
+    es.forEach(e => {
+      if (e.isIntersecting) { cur = slides.indexOf(e.target); show(); enter(e.target); }
+      else e.target.classList.remove('on');
+    });
+  }, {root: deck, threshold: 0.6});
+  slides.forEach(s => io.observe(s));
+
+  // PT / EN. Elements carry their English in data-en (data-en-aria, -title, -alt for attributes);
+  // the Portuguese is kept in data-pt the first time it is replaced. The slot simulation and the
+  // terminal screenshot stay in English, as the app is.
+  const langBtns = [...document.querySelectorAll('.lang button')];
+  const cap = k => k[0].toUpperCase() + k.slice(1);
+  const setLang = l => {
+    lang = l;
+    document.documentElement.lang = l === 'en' ? 'en' : 'pt-BR';
+    document.querySelectorAll('[data-en]').forEach(el => {
+      if (!('pt' in el.dataset)) el.dataset.pt = el.innerHTML;
+      el.innerHTML = l === 'en' ? el.dataset.en : el.dataset.pt;
+    });
+    [['aria', 'aria-label'], ['title', 'title'], ['alt', 'alt']].forEach(([k, a]) => document.querySelectorAll(`[data-en-${k}]`).forEach(el => {
+      if (!(('pt' + cap(k)) in el.dataset)) el.dataset['pt' + cap(k)] = el.getAttribute(a) || '';
+      el.setAttribute(a, l === 'en' ? el.dataset['en' + cap(k)] : el.dataset['pt' + cap(k)]);
+    }));
+    document.title = T('Muitos agentes, um notebook', 'Many agents, one laptop');
+    langBtns.forEach(b => b.setAttribute('aria-pressed', b.dataset.lang === l));
+    vsText(vsOn.getAttribute('aria-pressed') === 'true');
+    setMode(modeBtn.getAttribute('aria-checked') === 'true');
+    showRules(rulesMineShown);
+    buildMinis(); show();
+    try { localStorage.setItem('deck-lang', l); } catch (e) {}
+  };
+  langBtns.forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.lang === lang) return;
+    const keep = cur;
+    // swap all the text in one step and cross-fade it, staying on the same slide
+    const apply = () => { setLang(b.dataset.lang); slides[keep].scrollIntoView({behavior: 'auto', inline: 'start', block: 'nearest'}); };
+    if (document.startViewTransition && !still) document.startViewTransition(apply); else apply();
+  }));
+  if (savedLang !== 'pt') setLang('en');
+  document.getElementById('prev').addEventListener('click', () => go(cur - 1));
+  document.getElementById('next').addEventListener('click', () => go(cur + 1));
+  const view = document.getElementById('view');
+  const simEl = document.getElementById('sim');
+  const sim = makeSim(simEl);
+  view.addEventListener('close', () => { sim.stop(); clearInterval(clockTimer); });
+  // right-click menu inside the kitty window
+  const cmenu = document.getElementById('cmenu');
+  const hideMenu = () => { cmenu.hidden = true; };
+  view.querySelector('.win').addEventListener('contextmenu', e => {
+    e.preventDefault();
+    cmenu.hidden = false;
+    const w = cmenu.offsetWidth, h = cmenu.offsetHeight;
+    cmenu.style.left = Math.min(e.clientX, innerWidth - w - 8) + 'px';
+    cmenu.style.top = Math.min(e.clientY, innerHeight - h - 8) + 'px';
+    cmenu.querySelector('button').focus({ preventScroll: true });
+  });
+  document.getElementById('addLight').addEventListener('click', () => { sim.add('light'); hideMenu(); });
+  document.getElementById('addHeavy').addEventListener('click', () => { sim.add('heavy'); hideMenu(); });
+  view.addEventListener('pointerdown', e => { if (!cmenu.hidden && !cmenu.contains(e.target)) hideMenu(); });
+  view.addEventListener('close', hideMenu);
+  const clock = document.getElementById('clock');
+  const fmt = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  const tickClock = () => { const p = Object.fromEntries(fmt.formatToParts(new Date()).map(x => [x.type, x.value])); clock.textContent = `${p.weekday} ${p.day} ${p.month} ${p.hour}:${p.minute}:${p.second}`; };
+  let clockTimer = null;
+  const peekBtn = document.getElementById('peek');
+  // macOS-style genie: the window is cut into thin horizontal strips; each strip is narrowed and
+  // moved on its own so the sides bend into a funnel that pours into the "Ver a fila" button.
+  // One picture of the window, drawn onto a canvas where the browser laid out each piece, so the
+  // strips slice one image instead of cloning the whole window 48 times.
+  const snapWin = (r, solid, m = 0) => {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const c = document.createElement('canvas');
+    c.width = Math.round((r.width + 2 * m) * dpr); c.height = Math.round((r.height + 2 * m) * dpr);
+    const x = c.getContext('2d'); x.scale(dpr, dpr); x.translate(m, m);
+    if (m) {
+      // the window's own shadow (0 30px 80px -20px #000c, plus a 0.5px black ring), drawn only
+      // outside the window like CSS does, so it bends along with the window
+      x.save();
+      x.beginPath(); x.rect(-m, -m, r.width + 2 * m, r.height + 2 * m); x.roundRect(0, 0, r.width, r.height, 12); x.clip('evenodd');
+      x.shadowColor = 'rgba(0,0,0,.8)'; x.shadowBlur = 80 * dpr; x.shadowOffsetX = 1e4 * dpr; x.shadowOffsetY = 30 * dpr;
+      x.fillStyle = '#000'; x.beginPath(); x.rect(20 - 1e4, 20, r.width - 40, r.height - 40); x.fill();
+      x.shadowColor = 'transparent';
+      x.strokeStyle = '#000'; x.lineWidth = .5; x.beginPath(); x.roundRect(-.25, -.25, r.width + .5, r.height + .5, 12.25); x.stroke();
+      x.restore();
+    }
+    const box = el => { const b = el.getBoundingClientRect(); return {x: b.left - r.left, y: b.top - r.top, w: b.width, h: b.height}; };
+    const bg = el => getComputedStyle(el).backgroundColor;
+    const poly = (pts, col) => { x.fillStyle = col; x.beginPath(); pts.forEach(([px, py], i) => i ? x.lineTo(px, py) : x.moveTo(px, py)); x.closePath(); x.fill(); };
+    const rg = document.createRange();
+    const text = root => {
+      const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n; (n = tw.nextNode());) {
+        const cs = getComputedStyle(n.parentElement);
+        x.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        x.fillStyle = cs.color;
+        const asc = x.measureText('M').fontBoundingBoxAscent;
+        let off = 0;
+        for (const seg of n.data.split('\n')) {
+          if (seg.trim()) {
+            rg.setStart(n, off); rg.setEnd(n, off + seg.length);
+            const b = rg.getBoundingClientRect();
+            if (b.width) x.fillText(seg, b.left - r.left, b.top - r.top + asc);
+          }
+          off += seg.length + 1;
+        }
+      }
+    };
+    x.save(); x.beginPath(); x.roundRect(0, 0, r.width, r.height, 12); x.clip();
+    x.fillStyle = solid ? '#1f1f30' : getComputedStyle(win).backgroundColor; x.fillRect(0, 0, r.width, r.height);
+    const tb = win.querySelector('.titlebar'), tbar = win.querySelector('.tabbar');
+    let b = box(tb); x.fillStyle = bg(tb); x.fillRect(b.x, b.y, b.w, b.h);
+    x.fillStyle = '#00000059'; x.fillRect(b.x, b.y + b.h - 1, b.w, 1);
+    win.querySelectorAll('.lights .l').forEach(l => { const q = box(l); x.fillStyle = bg(l); x.beginPath(); x.arc(q.x + q.w / 2, q.y + q.h / 2, q.w / 2, 0, 7); x.fill(); });
+    b = box(tbar); x.fillStyle = bg(tbar); x.fillRect(b.x, b.y, b.w, b.h);
+    const kt = win.querySelector('.ktab'), kp = win.querySelector('.kplus');
+    b = box(kt); poly([[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w - 12, b.y + b.h], [b.x, b.y + b.h]], bg(kt));
+    b = box(kp); poly([[b.x + 12, b.y], [b.x + b.w, b.y], [b.x + b.w - 12, b.y + b.h], [b.x, b.y + b.h]], bg(kp));
+    text(tb); text(tbar);
+    b = box(simEl); x.save(); x.beginPath(); x.rect(b.x, b.y, b.w, b.h); x.clip(); text(simEl); x.restore();
+    x.restore();
+    x.strokeStyle = '#ffffff2e'; x.lineWidth = 1; x.beginPath(); x.roundRect(.5, .5, r.width - 1, r.height - 1, 12); x.stroke();
+    return {c, dpr};
+  };
+  // the strips are built once and reused while the window keeps its size
+  let stripSet = null;
+  const getStrips = (N, W, sh, dpr) => {
+    const key = `${N}|${Math.round(W)}|${Math.round(sh * 10)}|${dpr}`;
+    if (stripSet && stripSet.key === key) return stripSet;
+    if (stripSet) stripSet.layer.remove();
+    const layer = document.createElement('div');
+    layer.className = 'genie'; layer.hidden = true;
+    const list = [];
+    for (let i = 0; i < N; i++) {
+      const st = document.createElement('div'), cv = document.createElement('canvas');
+      cv.width = Math.round(W * dpr); cv.height = Math.ceil(sh * dpr);
+      cv.style.cssText = 'display:block;width:100%;height:100%';
+      st.appendChild(cv); layer.appendChild(st);
+      list.push({st, ctx: cv.getContext('2d'), cv});
+    }
+    view.appendChild(layer);
+    return (stripSet = {key, layer, list});
+  };
+  // macOS-style genie: the window is cut into thin horizontal strips; each strip is narrowed and
+  // moved on its own so the sides bend into a funnel that pours into the "Ver a fila" button.
+  // The two phases overlap, as macOS does: the sides start bending, and the window starts
+  // sliding down the funnel before the bend is complete.
+  let genieBusy = null;
+  // The funnel: at height y, the window's left and right edges, given how far the sides have bent.
+  const funnel = (r, g, ty, bend) => y => {
+    const u = Math.max(0, Math.min(1, (y - ty) / (r.bottom - ty))), f = (1 - Math.cos(Math.PI * u)) / 2;
+    return [r.left + (g.left + (r.left - g.left) * f - r.left) * bend, r.right + (g.right + (r.right - g.right) * f - r.right) * bend];
+  };
+  const geEase = x => x < .5 ? 2 * x * x : 1 - ((-2 * x + 2) ** 2) / 2;
+  const gePhases = t => [geEase(Math.max(0, Math.min(1, t / .5))), geEase(Math.max(0, Math.min(1, (t - .4) / .6)))];
+  // WebGL: the picture of the window is one texture on a mesh of thin rows, so the sides curve
+  // smoothly, the text bends with them, and the window stays see-through the whole way.
+  // Add ?genie=strips to the address to force the strip version.
+  let GL;
+  const glReady = () => {
+    if (GL !== undefined) return GL;
+    GL = null;
+    if (/[?&]genie=strips/.test(location.search)) return GL;
+    try {
+      const cv = document.createElement('canvas');
+      cv.className = 'genie-gl'; cv.hidden = true;
+      const gl = cv.getContext('webgl', {premultipliedAlpha: true, alpha: true, antialias: true});
+      if (!gl) return GL;
+      const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
+      const pr = gl.createProgram();
+      gl.attachShader(pr, sh(gl.VERTEX_SHADER, 'attribute vec2 p;attribute vec2 t;uniform vec2 res;varying vec2 v;void main(){vec2 c=p/res*2.0-1.0;gl_Position=vec4(c.x,-c.y,0.0,1.0);v=t;}'));
+      gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, 'precision mediump float;uniform sampler2D img;varying vec2 v;void main(){gl_FragColor=texture2D(img,v);}'));
+      gl.linkProgram(pr);
+      if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
+      gl.useProgram(pr);
+      const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      const ap = gl.getAttribLocation(pr, 'p'), at = gl.getAttribLocation(pr, 't');
+      gl.enableVertexAttribArray(ap); gl.vertexAttribPointer(ap, 2, gl.FLOAT, false, 16, 0);
+      gl.enableVertexAttribArray(at); gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 16, 8);
+      const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      cv.addEventListener('webglcontextlost', e => { e.preventDefault(); GL = null; });
+      view.appendChild(cv);
+      GL = {cv, gl, res: gl.getUniformLocation(pr, 'res')};
+    } catch (e) { GL = null; }
+    return GL;
+  };
+  const genieGL = (opening, done) => {
+    const {cv, gl, res} = GL;
+    const g = peekBtn.getBoundingClientRect(), w0 = win.getBoundingClientRect(), m = 110;
+    const pd = Math.min(2, window.devicePixelRatio || 1), snapPx = v => Math.round(v * pd) / pd;
+    const w = {left: snapPx(w0.left), top: snapPx(w0.top), width: snapPx(w0.width), height: snapPx(w0.height)};
+    w.right = w.left + w.width; w.bottom = w.top + w.height;
+    // the picture includes the shadow, so the mesh covers the window plus that margin
+    const r = {left: w.left - m, right: w.right + m, top: w.top - m, bottom: w.bottom + m, width: w.width + 2 * m, height: w.height + 2 * m};
+    const ty = g.top + g.height / 2, M = 120;
+    const {c: snap, dpr} = snapWin(w, false, m);
+    const vw = innerWidth, vh = innerHeight;
+    cv.width = Math.round(vw * dpr); cv.height = Math.round(vh * dpr);
+    gl.viewport(0, 0, cv.width, cv.height);
+    gl.uniform2f(res, vw, vh);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, snap);
+    if (gl.getError()) throw new Error('texture upload failed');
+    const vtx = new Float32Array((M + 1) * 2 * 4);
+    const D = opening ? 480 : 400, t0 = performance.now();
+    let raf = 0;
+    const finish = () => { cancelAnimationFrame(raf); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); cv.hidden = true; win.style.visibility = ''; genieBusy = null; };
+    genieBusy = finish;
+    const frame = now => {
+      const p = Math.max(0, Math.min(1, (now - t0) / D)), t = opening ? 1 - p : p;
+      const [bend, slide] = gePhases(t), edges = funnel(r, g, ty, bend);
+      for (let j = 0, k = 0; j <= M; j++) {
+        const v = j / M;
+        // rows that have slid past the button collapse into its neck
+        const y0 = r.top + v * r.height, Y = Math.max(Math.min(ty, y0), y0 - slide * (r.bottom - ty));
+        const [L, R] = edges(Y);
+        vtx[k++] = L; vtx[k++] = Y; vtx[k++] = 0; vtx[k++] = v;
+        vtx[k++] = R; vtx[k++] = Y; vtx[k++] = 1; vtx[k++] = v;
+      }
+      gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.bufferData(gl.ARRAY_BUFFER, vtx, gl.STREAM_DRAW);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, (M + 1) * 2);
+      if (p < 1) raf = requestAnimationFrame(frame);
+      else { finish(); if (done) done(); }
+    };
+    frame(t0);
+    cv.hidden = false;
+    win.style.visibility = 'hidden';
+    raf = requestAnimationFrame(frame);
+  };
+  const genie = (opening, done) => {
+    if (genieBusy) genieBusy();
+    if (glReady()) {
+      try { genieGL(opening, done); return; }
+      catch (e) { if (genieBusy) genieBusy(); GL = null; }
+    }
+    genieStrips(opening, done);
+  };
+  // Fallback when WebGL is missing: the window cut into solid horizontal strips; each strip is
+  // narrowed, moved and slanted on its own so the sides bend into the same funnel.
+  const genieStrips = (opening, done) => {
+    const g = peekBtn.getBoundingClientRect(), r = win.getBoundingClientRect();
+    const W = r.width, H = r.height, N = 64, h = H / N, sh = h + 2;
+    const ty = g.top + g.height / 2, span = r.bottom - ty;
+    const {c: snap, dpr} = snapWin(r, true);
+    const set = getStrips(N, W, sh, dpr);
+    set.list.forEach(({st, ctx, cv}, i) => {
+      st.style.cssText = `left:${r.left}px;top:${r.top + i * h}px;width:${W}px;height:${sh}px`;
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(snap, 0, Math.round(i * h * dpr), cv.width, cv.height, 0, 0, cv.width, cv.height);
+    });
+    const D = opening ? 480 : 400, t0 = performance.now();
+    const cl = x => Math.max(0, Math.min(1, x));
+    const ease = x => x < .5 ? 2 * x * x : 1 - ((-2 * x + 2) ** 2) / 2;
+    let raf = 0;
+    const finish = () => { cancelAnimationFrame(raf); set.layer.hidden = true; win.style.visibility = ''; genieBusy = null; };
+    genieBusy = finish;
+    const frame = now => {
+      const p = cl((now - t0) / D), t = opening ? 1 - p : p;
+      const bend = ease(cl(t / .5)), slide = ease(cl((t - .4) / .6));
+      set.list.forEach(({st}, i) => {
+        const v = (i + .5) / N;
+        const y0 = r.top + v * H, Y = y0 - slide * (r.bottom - ty);
+        const edges = y => {
+          const u = cl((y - ty) / span), f = (1 - Math.cos(Math.PI * u)) / 2;
+          return [r.left + (g.left + (r.left - g.left) * f - r.left) * bend, r.right + (g.right + (r.right - g.right) * f - r.right) * bend];
+        };
+        const [L, R] = edges(Y), [L0, R0] = edges(Y - h / 2), [L1, R1] = edges(Y + h / 2);
+        const skew = Math.atan((((L1 + R1) - (L0 + R0)) / 2) / h) * 180 / Math.PI;
+        const w0 = R0 - L0, w1 = R1 - L1, k = Math.max(.001, w0, w1) / W;
+        st.style.transform = `translate(${(L + R) / 2 - (r.left + W / 2)}px, ${Y - y0}px) skewX(${skew}deg) scaleX(${k})`;
+        // trim each strip to a trapezoid so neighbouring strips meet edge to edge
+        st.style.clipPath = `polygon(${W / 2 - w0 / (2 * k)}px 0, ${W / 2 + w0 / (2 * k)}px 0, ${W / 2 + w1 / (2 * k)}px 100%, ${W / 2 - w1 / (2 * k)}px 100%)`;
+        st.style.opacity = Y < ty ? 0 : 1;
+      });
+      if (p < 1) raf = requestAnimationFrame(frame);
+      else { finish(); if (done) done(); }
+    };
+    frame(t0);
+    set.layer.hidden = false;
+    win.style.visibility = 'hidden';
+    raf = requestAnimationFrame(frame);
+  };
+  const openView = () => {
+    tickClock(); clearInterval(clockTimer); clockTimer = setInterval(tickClock, 1000);
+    dx = 0; dy = 0; win.style.transform = '';
+    view.showModal(); sim.start();
+    if (still) return;
+    // the strips are solid; once the window lands, its background eases back to see-through
+    if (glReady()) { genie(true, () => sim.resume()); sim.stop(); return; }
+    win.style.transition = 'none'; win.style.background = '#1f1f30';
+    genie(true, () => requestAnimationFrame(() => { win.style.transition = 'background-color .3s ease'; win.style.background = ''; }));
+  };
+  document.getElementById('peek').addEventListener('click', openView);
+  const shut = () => {
+    if (!view.open || view.classList.contains('closing')) return;
+    if (still) { view.close(); return; }
+    view.classList.add('closing');
+    const closed = () => { view.classList.remove('closing'); view.close(); win.style.transition = ''; win.style.background = ''; };
+    if (glReady()) { genie(false, closed); return; }
+    // strips only: ease to solid first, so the solid strips take over without a jump
+    win.style.transition = 'background-color .1s ease'; win.style.background = '#1f1f30';
+    setTimeout(() => genie(false, () => { view.classList.remove('closing'); view.close(); win.style.transition = ''; win.style.background = ''; }), 100);
+  };
+  view.addEventListener('cancel', e => { e.preventDefault(); if (!cmenu.hidden) { hideMenu(); return; } shut(); });
+  view.addEventListener('click', e => { if (e.target === view) shut(); });
+  document.getElementById('winClose').addEventListener('click', shut);
+  document.getElementById('winZoom').addEventListener('click', shut);
+  // drag the window by its title bar or tab bar
+  const win = view.querySelector('.win');
+  let dx = 0, dy = 0, drag = null;
+  const place = () => { win.style.transform = `translate(${dx}px, ${dy}px)`; };
+  view.querySelectorAll('.titlebar, .tabbar').forEach(h => h.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    drag = { x: e.clientX - dx, y: e.clientY - dy };
+    h.setPointerCapture(e.pointerId);
+    view.classList.add('dragging');
+    e.preventDefault();
+  }));
+  view.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const r = win.getBoundingClientRect(), m = 60;
+    const nx = e.clientX - drag.x, ny = e.clientY - drag.y;
+    const bx = r.left - dx, by = r.top - dy;
+    dx = Math.min(innerWidth - bx - m, Math.max(m - bx - r.width, nx));
+    dy = Math.min(innerHeight - by - 30, Math.max(28 - by, ny));
+    place();
+  });
+  const endDrag = () => { drag = null; view.classList.remove('dragging'); };
+  view.addEventListener('pointerup', endDrag);
+  view.addEventListener('pointercancel', endDrag);
+  document.addEventListener('keydown', e => {
+    if (view.open) return;
+    if (e.key === 'f' || e.key === 'F') { e.preventDefault(); openView(); return; }
+    if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.preventDefault(); go(cur + 1); }
+    if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); go(cur - 1); }
+  });
+  show();
+}
+</script>

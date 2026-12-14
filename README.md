@@ -23,6 +23,9 @@ in one queue per machine:
 
 ![slot status: one heavy job and two light jobs running, three heavy jobs and one light job waiting, and the recently finished jobs](docs/slot-status.png)
 
+A short presentation of slot, in English and Portuguese, with a live simulation of the queue:
+https://henzogomes.github.io/claude-slot/
+
 The plugin adds `slot` to the Bash tool's PATH, a SessionStart hook that tells every session how
 to use the queue, a PreToolUse guard that notices heavy commands run outside it, and three
 commands: `/slot:status`, `/slot:stats`, `/slot:doctor`.
