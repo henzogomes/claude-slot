@@ -68,7 +68,7 @@ def spawned_by(pid, cwd='/work/my project'):
     return json.dumps({'label': 'claude', 'cwd': cwd, 'pid': pid}, separators=(',', ':'))
 
 
-def start_fake_daemon(base, spawned):
+def start_fake_daemon(base, spawned, scan=True):
     """A process whose command line reads `claude daemon run --origin transient --spawned-by <spawned>`
     on macOS and Linux: /bin/sh, started with argv[0] 'claude', runs the script file named `daemon`
     in its cwd and keeps its argv. The script sleeps in 1 s steps, so killing the shell by its exact
@@ -81,7 +81,8 @@ def start_fake_daemon(base, spawned):
     p = subprocess.Popen(['claude', 'daemon', 'run', '--origin', 'transient', '--spawned-by', spawned],
                          executable='/bin/sh', cwd=d)
     try:
-        wait_for(lambda: any(x[0] == p.pid for x in m.session_daemons()), timeout=5)
+        if scan:                      # (the wrapper tests read a scan file instead: no need to wait)
+            wait_for(lambda: any(x[0] == p.pid for x in m.session_daemons()), timeout=5)
     except BaseException:
         end_owner(p)
         raise
@@ -183,6 +184,28 @@ class DaemonParse(unittest.TestCase):
         os.makedirs(os.path.join(root, 'self'))
         self.assertEqual(sorted(m.session_daemons(proc=root, linux=True)),
                          [(9001, '555', 4242), (9002, '556', m.DAEMON_UNREADABLE)])
+
+    def test_scan_file_replaces_the_process_table(self):
+        # testing knob: SLOT_DAEMON_SCAN_FILE = one `pid<TAB>start<TAB>command` line per daemon
+        base = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
+        path = os.path.join(base, 'daemons.txt')
+        with open(path, 'w') as f:
+            f.write('9001\tstart one\t' + SAMPLE + spawned_by(4242) + '\n'
+                    '9002\t\tclaude daemon run --origin transient\n'
+                    '9003\tx\t/usr/bin/python3 server.py\n\n')
+        saved = os.environ.get('SLOT_DAEMON_SCAN_FILE')
+        os.environ['SLOT_DAEMON_SCAN_FILE'] = path
+        try:
+            self.assertEqual(m.session_daemons(), [(9001, 'start one', 4242), (9002, None, m.DAEMON_UNREADABLE)])
+            open(path, 'w').close()
+            self.assertEqual(m.session_daemons(), [])               # empty file: no daemon at all
+            os.unlink(path)
+            self.assertRaises(OSError, m.session_daemons)           # unreadable: the caller counts alive
+        finally:
+            if saved is None:
+                os.environ.pop('SLOT_DAEMON_SCAN_FILE', None)
+            else:
+                os.environ['SLOT_DAEMON_SCAN_FILE'] = saved
 
     def test_real_scan_sees_a_fake_daemon(self):
         base = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
@@ -668,6 +691,16 @@ class Wrapper(unittest.TestCase):
         self.sessions = os.path.join(self.base, 'sessions')
         os.makedirs(self.sessions)
         self.procs = []
+        # The daemon rule reads this file instead of the real process table, so a real
+        # `claude daemon run` on the machine cannot change the result (see self.daemon).
+        self.scan = os.path.join(self.base, 'daemons.txt')
+        self.live_daemons = []
+        self.write_scan()
+
+    def write_scan(self):
+        with open(self.scan, 'w') as f:
+            for p, cmd in self.live_daemons:
+                f.write('%d\t%s\t%s\n' % (p.pid, m.process_identity(p.pid)[1], cmd))
 
     def tearDown(self):
         for p in self.procs:
@@ -684,9 +717,10 @@ class Wrapper(unittest.TestCase):
 
     def env(self, **kv):
         e = dict(BASE_ENV, SLOT_STATE_DIR=self.state, HOME=self.home, SLOT_OWNER_POLL='0.3',
-                 SLOT_SKIP_FOREIGN_CHECK='1', SLOT_METER='0', SLOT_KEEP_AWAKE='0',
+                 SLOT_SKIP_FOREIGN_CHECK='1', SLOT_QUEUE_POLL='0.3', SLOT_METER='0', SLOT_KEEP_AWAKE='0',
                  SLOT_RULES=os.path.join(self.base, 'no-rules.json'), SLOT_LOAD_MAX_SECONDS='0',
-                 SLOT_OWNER_GRACE='0', SLOT_CLAUDE_SESSIONS_DIR=self.sessions)
+                 SLOT_OWNER_GRACE='0', SLOT_CLAUDE_SESSIONS_DIR=self.sessions,
+                 SLOT_DAEMON_SCAN_FILE=self.scan)
         for k, v in kv.items():
             if v is None:
                 e.pop(k, None)
@@ -876,9 +910,16 @@ class Wrapper(unittest.TestCase):
     # `claude daemon run --spawned-by {..."pid": <session pid>}` process: follow it.
 
     def daemon(self, spawned):
-        d = start_fake_daemon(self.base, spawned)
+        d = start_fake_daemon(self.base, spawned, scan=False)
         self.procs.append(d)
+        self.live_daemons.append((d, 'claude daemon run --origin transient --spawned-by ' + spawned))
+        self.write_scan()
         return d
+
+    def end_daemon(self, d):
+        end_owner(d)
+        self.live_daemons = [x for x in self.live_daemons if x[0] is not d]
+        self.write_scan()
 
     def test_jobs_follow_the_session_daemon(self):
         # No session file for the owner, so no project folder: the daemon rule decides. The owner's
@@ -913,7 +954,7 @@ class Wrapper(unittest.TestCase):
             self.assertNotIn('session gone', self.status_text(verbose=False))
             self.assertIn('SESSION IN BACKGROUND', self.status_text(verbose=True))
             # the daemon ends too: now the session is gone
-            end_owner(dmn)
+            self.end_daemon(dmn)
             rc = q.wait(timeout=20)
             err = self.text(qerr)
             self.assertEqual(rc, 69, err)
@@ -1032,19 +1073,22 @@ class Wrapper(unittest.TestCase):
         owner = start_owner()
         try:
             write_session(self.sessions, owner.pid, 'interactive', proj)
-            q = self.slot_run(['--label', 'fallback'], self.env(CLAUDE_PID=str(owner.pid)), cmd=['true'])
+            qerr = os.path.join(self.base, 'fallback.err')
+            q = self.slot_run(['--label', 'fallback'], self.env(CLAUDE_PID=str(owner.pid)), cmd=['true'],
+                              err_path=qerr)
             self.assertTrue(wait_for(lambda: self.queued('heavy', 'fallback')), 'never queued')
             with open(os.path.join(self.sessions, '4242.json'), 'w') as f:
                 f.write('{"kind": "bg", "cwd": ')                  # cannot be read: doubt
             dmn = self.daemon(spawned_by(4242, '/work/elsewhere'))
             end_owner(owner)
-            # a queued heavy job checks its session between queue polls (every 1-2 s), and a job
-            # kept by the daemon rule leaves no trace while it waits: give it one full queue poll
-            time.sleep(2.5)
+            # a queued job kept by the daemon rule says so once (stderr), after its next session check
+            self.assertTrue(wait_for(lambda: 'kept while a claude daemon runs' in self.text(qerr), timeout=10),
+                            self.text(qerr))
+            self.assertEqual(self.text(qerr).count('kept while a claude daemon runs'), 1)
             self.assertIsNone(q.poll())                             # kept by the daemon rule
             self.assertTrue(self.queued('heavy', 'fallback'))
-            end_owner(dmn)
-            self.assertEqual(q.wait(timeout=20), 69, q.stderr.read().decode())
+            self.end_daemon(dmn)
+            self.assertEqual(q.wait(timeout=20), 69, self.text(qerr))
             r = self.log('fallback')[0]
             self.assertEqual((r['orphan'], r['owner_kept_by'], r['owner_moved_to']),
                              ('left_queue', 'daemon-fallback', None))
