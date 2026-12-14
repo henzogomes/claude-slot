@@ -130,6 +130,28 @@ class Units(unittest.TestCase):
             m.owner_gone = real
 
 
+class OtherUsersPid(unittest.TestCase):
+    """The session's PID now belongs to another user's process (os.kill raises PermissionError):
+    the start time decides, instead of counting it alive outright."""
+    def setUp(self):
+        self.real_kill = m.os.kill
+        def denied(pid, sig):
+            raise PermissionError(1, 'Operation not permitted')
+        m.os.kill = denied
+
+    def tearDown(self):
+        m.os.kill = self.real_kill
+
+    def test_other_start_time_means_gone(self):
+        self.assertTrue(m.owner_gone(4242, 'Mon Dec 14 09:00:00 2026', probe=lambda p: ('S', 'Mon Dec 14 11:00:00 2026')))
+
+    def test_same_start_time_means_alive(self):
+        self.assertFalse(m.owner_gone(4242, 'Mon Dec 14 09:00:00 2026', probe=lambda p: ('S', 'Mon Dec 14 09:00:00 2026')))
+
+    def test_unreadable_means_alive(self):
+        self.assertFalse(m.owner_gone(4242, 'Mon Dec 14 09:00:00 2026', probe=lambda p: None))
+
+
 class Wrapper(unittest.TestCase):
     def setUp(self):
         self.base = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))

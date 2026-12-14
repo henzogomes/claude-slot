@@ -2490,8 +2490,10 @@ def owner_gone(pid, start, probe=None):
         os.kill(int(pid), 0)
     except ProcessLookupError:
         return True
+    except PermissionError:
+        pass                 # another user's process holds the PID: compare start times below
     except Exception:
-        return False         # PermissionError: someone else's process holds the PID; checked below
+        return False
     try:
         ident = (probe or process_identity)(pid)
     except Exception:
