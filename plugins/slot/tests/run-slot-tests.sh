@@ -1,5 +1,5 @@
 #!/bin/bash
-# Full slot test suite (about 3 min; about 4.5 min with SLOT_TEST_JOBS=1). Runs DIRECTLY, outside
+# Full slot test suite (about 2 min; about 3.5 min with SLOT_TEST_JOBS=1). Runs DIRECTLY, outside
 # the queue: the tests use isolated state dirs and fake loads, mostly sleep, and start no containers.
 # Usage: run-slot-tests.sh [path/to/slot] [unittest options]   (default: this repo's plugins/slot/bin/slot)
 # Scratch files go to $SLOT_TEST_TMPDIR (default: a fresh folder under the system temp dir).
