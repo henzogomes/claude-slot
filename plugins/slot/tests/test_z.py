@@ -99,7 +99,7 @@ class Cli(unittest.TestCase):
         self.dir = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
         self.state = os.path.join(self.dir, 'state')
         self.env = dict(BASE_ENV, SLOT_STATE_DIR=self.state, SLOT_SKIP_FOREIGN_CHECK='1', SLOT_METER='0',
-                        SLOT_RULES=RULES)
+                        SLOT_QUEUE_POLL='0.3', SLOT_RULES=RULES)
 
     def run_slot(self, *args, env=None, wait=True):
         p = subprocess.Popen([sys.executable, SLOT, 'run'] + list(args), env=env or self.env, cwd=self.dir,

@@ -72,6 +72,42 @@ class HeavyPartners(unittest.TestCase):
         self.assertEqual(m.heavy_partners(self.st, 'my-token', 111, 100.0, 200.0), ['running'])
 
 
+class QueuePoll(unittest.TestCase):
+    """SLOT_QUEUE_POLL: the heavy queue's poll interval (seconds, float); invalid or <= 0 = default."""
+    def interval(self, pos, value):
+        saved = os.environ.get('SLOT_QUEUE_POLL')
+        try:
+            if value is None:
+                os.environ.pop('SLOT_QUEUE_POLL', None)
+            else:
+                os.environ['SLOT_QUEUE_POLL'] = value
+            return [m.heavy_poll_interval(pos) for _ in range(200)]
+        finally:
+            if saved is None:
+                os.environ.pop('SLOT_QUEUE_POLL', None)
+            else:
+                os.environ['SLOT_QUEUE_POLL'] = saved
+
+    def within(self, values, lo, hi):
+        self.assertTrue(all(lo <= v <= hi for v in values), (min(values), max(values)))
+
+    def test_defaults_are_unchanged(self):
+        self.within(self.interval(0, None), 1.0, 2.0)
+        self.within(self.interval(2, None), 1.0, 2.0)
+        self.within(self.interval(3, None), 2.0, 5.0)
+        self.within(self.interval(None, None), 0.05, 0.2)       # admit lock busy: retry soon
+
+    def test_override_scales_the_poll(self):
+        self.within(self.interval(0, '0.1'), 0.1, 0.2)
+        self.within(self.interval(3, '0.1'), 0.2, 0.5)
+        self.within(self.interval(None, '0.1'), 0.05, 0.2)
+
+    def test_invalid_or_non_positive_means_default(self):
+        for bad in ('abc', '0', '-1', '', 'nan'):
+            self.within(self.interval(0, bad), 1.0, 2.0)
+            self.within(self.interval(5, bad), 2.0, 5.0)
+
+
 class Cli(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))

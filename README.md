@@ -82,6 +82,9 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
    - The [guard mode](#the-guard) `SLOT_GUARD` (`warn`, `deny` or `off`).
    - What happens to a running job whose session is gone: `SLOT_ORPHAN=stop` stops it; by
      default it is marked and keeps running (see [When a session ends](#when-a-session-ends)).
+   - How often a waiting heavy job looks at the queue: `SLOT_QUEUE_POLL`, in seconds (default 1;
+     the wait between looks is 1-2 times that for the first three places and 2-5 times further
+     back; an invalid value or one at or below 0 means the default).
 
 7. **Updating.** With auto-update on (step 3), there is nothing to do. By hand: run
    `/plugin marketplace update claude-slot`, then `/plugin` to update the installed plugin, and
@@ -256,7 +259,8 @@ Details in `slot --help` under STATE LAYOUT.
 ## Running the tests
 
 ```
-plugins/slot/tests/run-slot-tests.sh            # the whole suite, about 7 minutes
+plugins/slot/tests/run-slot-tests.sh            # the whole suite, about 2 minutes (two processes at once)
+SLOT_TEST_JOBS=1 plugins/slot/tests/run-slot-tests.sh   # one process, about 3.5 minutes
 SLOT_TEST_TMPDIR=/some/scratch plugins/slot/tests/run-slot-tests.sh
 plugins/slot/tests/run-slot-tests.sh /path/to/another/slot
 ```

@@ -100,7 +100,8 @@ class SlotTestCase(unittest.TestCase):
         e = dict(os.environ)
         for k in ('SLOT_HELD', 'SLOT_BATCH_MAX_WAIT', 'SLOT_OVERDUE_SECONDS'):
             e.pop(k, None)
-        e.update(SLOT_STATE_DIR=self.state, SLOT_SKIP_FOREIGN_CHECK='1', SLOT_LOAD_MAX_SECONDS='0')
+        e.update(SLOT_STATE_DIR=self.state, SLOT_SKIP_FOREIGN_CHECK='1', SLOT_LOAD_MAX_SECONDS='0',
+                 SLOT_QUEUE_POLL='0.3')
         # the 2026-12-10 defaults (no load checks, shortest-job-first, automatic light lane) are
         # off here: these suites test the earlier queue semantics
         e.update(SLOT_HEAVY_LOAD_CHECK='1', SLOT_LIGHT_LOAD_CHECK='1', SLOT_SJF='0', SLOT_AUTO_LIGHT='0')

@@ -405,6 +405,8 @@ ENVIRONMENT
   SLOT_LIGHT_GATE_POLL    seconds between light gate checks (default 5)
   SLOT_FAKE_LOAD          tests: replaces the light gate's load probe. A number, or the path of a
                           file holding a number (re-read at every check)
+  SLOT_DAEMON_SCAN_FILE   tests: a file of `pid<TAB>start<TAB>command` lines read instead of the
+                          process table by the daemon rule (empty file = no daemons)
   SLOT_FAKE_MEM_FREE_PCT  tests: replaces the memory probe. A number, a file path, or `fail`
                           (simulates a failing probe)
   SLOT_HEAVY_MAX          v3 kill switch for this process: 1 = one heavy job at a time (wins
@@ -419,6 +421,9 @@ ENVIRONMENT
                           confused with SLOT_LIGHT_MAX_SECONDS
   SLOT_PARK_POLL          v4: seconds between a light holder's checks for park requests
                           (default 1)
+  SLOT_QUEUE_POLL         seconds a waiting heavy job sleeps between looks at the queue: the base
+                          of the 1-2 s interval (2-5 s from the 4th place on, 2x-5x the base).
+                          Float; invalid or <= 0 = default (1)
   SLOT_PSI_WARN_SOME      Linux: PSI `some avg10` at or above which memory pressure is warn (10)
   SLOT_PSI_CRIT_FULL      Linux: PSI `full avg10` at or above which it is critical (10)
   SLOT_CGROUP_ROOT        Linux: cgroup v2 mount searched for container cgroups (/sys/fs/cgroup)
@@ -1115,11 +1120,28 @@ def parse_ps_daemons(text):
     return out
 
 
+def parse_daemon_scan_file(text):
+    """SLOT_DAEMON_SCAN_FILE text (testing knob): one `pid<TAB>start<TAB>command` line per process
+    -> [(pid, start or None, spawned)] for the `claude daemon run` ones, like session_daemons."""
+    out = []
+    for line in text.splitlines():
+        parts = line.split('\t', 2)
+        if len(parts) < 3 or not parts[0].strip().isdigit():
+            continue
+        spawned = parse_daemon_command(parts[2])
+        if spawned is not None:
+            out.append((int(parts[0]), parts[1].strip() or None, spawned))
+    return out
+
+
 def session_daemons(proc='/proc', linux=None):
     """[(pid, start, spawned)] for every `claude daemon run` process (see parse_daemon_command).
     start = the start time in process_identity's format, None when unreadable. Linux: every
     /proc/<pid>/cmdline (NUL-separated argv); macOS: one `ps` call. Raises when the process list
     itself cannot be read (the caller counts that as alive)."""
+    scan_file = os.environ.get('SLOT_DAEMON_SCAN_FILE')
+    if scan_file:                     # testing knob: a file stands in for the process table
+        return parse_daemon_scan_file(_read_text(scan_file))
     linux = IS_LINUX if linux is None else linux
     if not linux:
         res = subprocess.run(['ps', '-axww', '-o', 'pid=,lstart=,command='], stdout=subprocess.PIPE,
@@ -3039,12 +3061,7 @@ def wait_turn_heavy(st, ticket_path, deadline, on_acquire, watch=None):
                 last_msg = now
             if deadline is not None and now >= deadline:
                 raise WaitTimeout()
-            if pos is None:
-                interval = random.uniform(0.05, 0.2)   # admit.lock busy: retry soon
-            elif pos < 3:
-                interval = random.uniform(1.0, 2.0)
-            else:
-                interval = random.uniform(2.0, 5.0)
+            interval = heavy_poll_interval(pos)
             if deadline is not None:
                 interval = max(0.05, min(interval, deadline - now))
             time.sleep(interval)
@@ -3054,6 +3071,20 @@ def wait_turn_heavy(st, ticket_path, deadline, on_acquire, watch=None):
         raise
     finally:
         os.close(admit_fd)
+
+
+def heavy_poll_interval(pos):
+    """Seconds a waiting heavy job sleeps before it looks at the queue again: 1-2 s for the first
+    three places, 2-5 s further back (SLOT_QUEUE_POLL = the base in seconds, default 1; invalid or
+    <= 0 = default; the 2-5 s is 2x-5x the base). pos None = admit.lock busy: retry soon."""
+    if pos is None:
+        return random.uniform(0.05, 0.2)
+    base = env_num('SLOT_QUEUE_POLL', 1.0)
+    if not base > 0:
+        base = 1.0
+    if pos < 3:
+        return random.uniform(base, 2 * base)
+    return random.uniform(2 * base, 5 * base)
 
 
 def heavy_partners(st, my_token, my_pid, started_at, ended_at):
@@ -3498,7 +3529,13 @@ def cmd_run(args):
                 "(pid %d)" % (label, watch.owner_pid, watch.moved_to))
         holder_update(owner_fields())
 
+    kept_said = []
+
     def note_owner_kept():
+        if not kept_said and not watch.moved_to and watch.kept_by == 'daemon-fallback':
+            kept_said.append(True)
+            say("the session that started '%s' (pid %d) looks gone, but a claude daemon is running: "
+                "the job is kept while a claude daemon runs" % (label, watch.owner_pid))
         holder_update(owner_fields())
 
     if watch is not None:
