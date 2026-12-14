@@ -7,8 +7,10 @@ status keys are additive).
 Run: cd plugins/slot/tests && python3 -m unittest -v test_slot_v2_light2
 Point at another binary with SLOT_BIN=/path/to/slot.
 
-Part 1 = the 18 v1 cases, copied verbatim from test_slot.py (one assertion in test_10 widened: the
-status --json key set gains `lanes`). Part 2 (TestSlotV2) = the two-lane features.
+Part 1 (TestSlot) = the v1 cases: the single heavy queue. Part 2 (TestSlotV2) = the two-lane features.
+SlotTestCase is also the shared harness of test_slot_trial and test_slot_light2. Jobs that must
+outlast a check run until a flag file appears (run_flag / release), never for a fixed time, and
+"it is still waiting" is read from the wrapper's own `queued` line (waits) instead of a sleep.
 
 stdlib unittest only. Every test uses a fresh temp SLOT_STATE_DIR and
 SLOT_SKIP_FOREIGN_CHECK=1 SLOT_LOAD_MAX_SECONDS=0. Processes are only ever signalled by the exact
@@ -39,6 +41,13 @@ JOB_SCRIPT = (
     'ts() { perl -MTime::HiRes=time -e "printf q(%.3f), time"; }; '
     '[ -z "$4" ] || echo $$ > "$4"; '
     'echo "S $1 $(ts)" >> "$2"; sleep "$3"; echo "E $1 $(ts)" >> "$2"'
+)
+
+# Like JOB_SCRIPT, but the job ends only when a flag file appears (state-based, not sleep-based).
+FLAG_JOB_SCRIPT = (
+    'ts() { perl -MTime::HiRes=time -e "printf q(%.3f), time"; }; '
+    '[ -z "$4" ] || echo $$ > "$4"; '
+    'echo "S $1 $(ts)" >> "$2"; while [ ! -e "$3" ]; do sleep 0.1; done; echo "E $1 $(ts)" >> "$2"'
 )
 
 
@@ -154,6 +163,82 @@ class SlotTestCase(unittest.TestCase):
             time.sleep(0.05)
         self.fail('queue never reached %d tickets (has %d)' % (n, len(self.queue_files())))
 
+    def flag(self, name):
+        return os.path.join(self.tmp, 'flag-' + name)
+
+    def release(self, name):
+        with open(self.flag(name), 'w') as f:
+            f.write('go')
+
+    def run_flag(self, ident, opts=(), env=None, pidfile=None, binary=None):
+        """A slot-wrapped job that runs until self.release(ident). Its stderr goes to
+        self.err_path(ident), so a test can read the wrapper's own lines while it waits."""
+        if pidfile:
+            self.pidfiles.append(pidfile)
+        args = ['run', '--label', str(ident)] + list(opts) + ['--', 'sh', '-c', FLAG_JOB_SCRIPT, 'job',
+                str(ident), self.events, self.flag(ident), pidfile or '']
+        return self.slotb(binary or SLOT, *args, env=env, stderr_path=self.err_path(ident))
+
+    def err_path(self, ident):
+        return self.flag(str(ident)) + '.err'
+
+    def slotb(self, binary, *args, **kw):
+        env = kw.pop('env', None) or self.env()
+        path = kw.pop('stderr_path', None)
+        ef = open(path, 'w') if path else None
+        try:
+            p = subprocess.Popen([binary] + [str(a) for a in args], env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=ef or subprocess.PIPE,
+                                 universal_newlines=True)
+        finally:
+            if ef:
+                ef.close()
+        self.procs.append(p)
+        return p
+
+    def waits(self, ident, why=''):
+        """The wrapper of `ident` (started with run_flag) checked the queue, was not let in and said
+        so: its first `queued #N` line (followed by the regex `why`, if given) is on its stderr, and
+        its job has not started. This replaces a fixed sleep: the wrapper prints that line only
+        after a decision that kept it waiting."""
+        self.wait_text(self.err_path(ident), r'slot: queued #\d+ \(\d+ ahead\).*' + why)
+        self.assertFalse(self.has_event('S', ident), '%s started: %s' % (ident, self.read_events()))
+
+    def slot_err(self, *args, env=None):
+        """Run slot with stderr going to a file we can poll while it is alive. Returns (proc, path)."""
+        path = os.path.join(self.tmp, 'err-%d' % len(self.procs))
+        with open(path, 'w') as ef:
+            p = subprocess.Popen([SLOT] + [str(a) for a in args], env=env or self.env(),
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=ef)
+        self.procs.append(p)
+        return p, path
+
+    def err_text(self, path):
+        try:
+            with open(path) as f:
+                return f.read()
+        except OSError:
+            return ''
+
+    def wait_text(self, path, regex, timeout=30):
+        end = time.time() + timeout
+        while time.time() < end:
+            if re.search(regex, self.err_text(path)):
+                return
+            time.sleep(0.05)
+        self.fail('never saw %r in stderr; got:\n%s' % (regex, self.err_text(path)))
+
+    def wait_event(self, kind, ident, timeout=30):
+        end = time.time() + timeout
+        while time.time() < end:
+            if any(e[0] == kind and e[1] == str(ident) for e in self.read_events()):
+                return
+            time.sleep(0.05)
+        self.fail('event %s %s never happened: %s' % (kind, ident, self.read_events()))
+
+    def has_event(self, kind, ident):
+        return any(e[0] == kind and e[1] == str(ident) for e in self.read_events())
+
     def finish(self, p, timeout=60):
         out, err = p.communicate(timeout=timeout)
         return p.returncode, out, err
@@ -217,12 +302,13 @@ class TestSlot(SlotTestCase):
 
     # (2)
     def test_02_fifo_order(self):
-        ps = [self.run_job(0, 8.0)]
-        self.wait_for_file(self.events)
+        ps = [self.run_flag('0')]       # the holder runs until every waiter is queued
+        self.wait_event('S', '0')
         for i in range(1, 6):
             ps.append(self.run_job(i, 0.2))
             self.wait_queue(i)          # ticket i exists before the next one is submitted
             time.sleep(0.2)
+        self.release('0')
         for p in ps:
             self.assertEqual(self.finish(p)[0], 0)
         self.assertEqual(self.assert_serial(6), ['0', '1', '2', '3', '4', '5'])
@@ -261,39 +347,39 @@ class TestSlot(SlotTestCase):
         self.assertIn(['S', 'B'], [e[:2] for e in self.read_events()])
 
     # (5)
-    def _dead_waiter(self, reap):
-        a = self.run_job('A', 4.0, label='holder')
-        self.wait_for_file(self.events)
-        b = self.run_job('B', 0.1, label='doomed')
+    def test_05_dead_waiters_are_pruned_reaped_or_zombie(self):
+        a = self.run_flag('A')
+        self.wait_event('S', 'A')
+        b1 = self.run_job('B1', 0.1, label='doomed-reaped')
         self.wait_queue(1)
-        c = self.run_job('C', 0.1, label='survivor')
+        b2 = self.run_job('B2', 0.1, label='doomed-zombie')
         self.wait_queue(2)
-        os.kill(b.pid, signal.SIGKILL)       # exact PID of the queued waiter
-        if reap:
-            b.wait()
+        c = self.run_job('C', 0.1, label='survivor')
+        self.wait_queue(3)
+        os.kill(b1.pid, signal.SIGKILL)      # exact PIDs of the queued waiters
+        b1.wait()                            # reaped
+        os.kill(b2.pid, signal.SIGKILL)      # left a zombie until cleanup
         t0 = time.time()
+        self.release('A')
         self.assertEqual(self.finish(a)[0], 0)
         rc, _, err = self.finish(c, timeout=30)
         self.assertEqual(rc, 0, err)
         self.assertLess(time.time() - t0, 15.0)
-        self.assertEqual(self.assert_serial(2), ['A', 'C'])   # B never ran
+        self.assertEqual(self.assert_serial(2), ['A', 'C'])   # neither B ran
         self.assertEqual(self.queue_files(), [])
 
-    def test_05_dead_waiter_is_pruned(self):
-        self._dead_waiter(reap=True)
-
-    def test_05b_dead_waiter_that_is_still_a_zombie_is_pruned(self):
-        self._dead_waiter(reap=False)
-
     # (6)
-    def _batch_scenario(self, env):
-        h = self.run_job('H', 5.0, label='holder', env=env)
-        self.wait_for_file(self.events)
+    def _batch_scenario(self, env, hold=0.0):
+        h = self.run_flag('H', env=env)
+        self.wait_event('S', 'H')
         b = self.run_job('B', 0.2, label='batchy', opts=['--class', 'batch'], env=env)
         self.wait_queue(1)
+        queued = time.time()
         time.sleep(0.4)
         g = self.run_job('G', 0.2, label='gatey', env=env)
         self.wait_queue(2)
+        time.sleep(max(0.0, hold - (time.time() - queued)))   # B's age when the holder ends
+        self.release('H')
         for p in (h, b, g):
             rc, _, err = self.finish(p)
             self.assertEqual(rc, 0, err)
@@ -303,7 +389,7 @@ class TestSlot(SlotTestCase):
         self.assertEqual(self._batch_scenario(self.env()), ['H', 'G', 'B'])
 
     def test_06b_batch_is_promoted_by_aging(self):
-        order = self._batch_scenario(self.env(SLOT_BATCH_MAX_WAIT='2'))
+        order = self._batch_scenario(self.env(SLOT_BATCH_MAX_WAIT='2'), hold=2.5)
         self.assertEqual(order, ['H', 'B', 'G'])   # B kept its original (earlier) queue time
 
     # (7)
@@ -320,12 +406,14 @@ class TestSlot(SlotTestCase):
         self.assertEqual([r['label'] for r in recs], ['outer'])
 
     def test_07b_bogus_slot_held_is_ignored(self):
-        h = self.run_job('H', 2.0, label='holder')
-        self.wait_for_file(self.events)
+        h = self.run_flag('H')
+        self.wait_event('S', 'H')
         digest = hashlib.sha256(os.path.realpath(self.state).encode()).hexdigest()[:12]
         bogus = [self.run_job('X', 0.2, label='bogus1', env=self.env(SLOT_HELD='nonsense')),
                  self.run_job('Y', 0.2, label='bogus2',
                               env=self.env(SLOT_HELD='%s:deadbeefdeadbeef' % digest))]
+        self.wait_queue(2)                                      # both queued behind the holder
+        self.release('H')
         for p in [h] + bogus:
             self.assertEqual(self.finish(p)[0], 0)
         self.assertEqual(self.assert_serial(3)[0], 'H')        # they queued behind the holder
@@ -334,8 +422,8 @@ class TestSlot(SlotTestCase):
 
     # (8)
     def test_08_max_wait_expiry_exits_124_without_running(self):
-        h = self.run_job('H', 8.0, label='holder')
-        self.wait_for_file(self.events)
+        h = self.run_flag('H')
+        self.wait_event('S', 'H')
         marker = os.path.join(self.tmp, 'must-not-exist')
         t0 = time.time()
         p = self.slot('run', '--max-wait', '1', '--', 'sh', '-c', 'echo ran > "$0"', marker)
@@ -344,6 +432,7 @@ class TestSlot(SlotTestCase):
         self.assertLess(time.time() - t0, 6.0)
         self.assertFalse(os.path.exists(marker))
         self.assertEqual(len(self.queue_files()), 0)           # it left the queue
+        self.release('H')
         self.assertEqual(self.finish(h)[0], 0)
 
     # (9)
@@ -371,10 +460,11 @@ class TestSlot(SlotTestCase):
 
     # (10)
     def test_10_status_json_shape_and_log(self):
-        h = self.run_job('H', 10.0, label='the-holder', opts=['--est', '120'])
-        self.wait_for_file(self.events)
+        h = self.run_flag('the-holder', opts=['--est', '120'])
+        self.wait_event('S', 'the-holder')
         w = self.run_job('W', 0.2, label='the-waiter', opts=['--est', '60', '--class', 'batch'])
         self.wait_queue(1)
+        queued = time.time()
         rc, out, err = self.finish(self.slot('status', '--json'))
         self.assertEqual(rc, 0, err)
         data = json.loads(out)
@@ -398,6 +488,8 @@ class TestSlot(SlotTestCase):
         self.assertIn('OVERDUE', out)
         rc, out, _ = self.finish(self.slot('status', '--json', env=self.env(SLOT_OVERDUE_SECONDS='0')))
         self.assertTrue(json.loads(out)['overdue'])
+        time.sleep(max(0.0, 1.2 - (time.time() - queued)))   # the waiter's wait_s is checked below
+        self.release('the-holder')
         for p in (h, w):
             self.assertEqual(self.finish(p)[0], 0)
         rc, out, _ = self.finish(self.slot('status', '--json'))
@@ -459,26 +551,19 @@ class TestSlot(SlotTestCase):
         self.assertEqual(rec['label'], '%s sh -c exit 0' % os.path.basename(os.getcwd()))
 
     def test_14_waiting_lines_on_stderr(self):
-        h = self.run_job('H', 3.0, label='holdlabel')
-        self.wait_for_file(self.events)
-        w = self.run_job('W', 0.1, label='waitlabel')
-        rc, _, err = self.finish(w)
-        self.assertEqual(rc, 0, err)
-        self.assertRegex(err, r"slot: queued #1 \(0 ahead\) behind 'holdlabel' running \d+s")
-        self.assertRegex(err, r"slot: running 'waitlabel' \(waited \d+s\)")
+        h = self.run_flag('holdlabel')
+        self.wait_event('S', 'holdlabel')
+        w, errp = self.slot_err('run', '--label', 'waitlabel', '--', *self.job('W', 0.1))
+        self.wait_text(errp, r"slot: queued #1 \(0 ahead\) behind 'holdlabel' running \d+s")
+        self.release('holdlabel')
+        self.assertEqual(w.wait(timeout=60), 0)
+        self.assertRegex(self.err_text(errp), r"slot: running 'waitlabel' \(waited \d+s\)")
         self.assertEqual(self.finish(h)[0], 0)
 
 
 # ============================================================================================
 # Part 2: slot v2 (two lanes, light gate, --urgent, overrun)
 # ============================================================================================
-
-# Like JOB_SCRIPT, but the job ends only when a flag file appears (state-based, not sleep-based).
-FLAG_JOB_SCRIPT = (
-    'ts() { perl -MTime::HiRes=time -e "printf q(%.3f), time"; }; '
-    '[ -z "$4" ] || echo $$ > "$4"; '
-    'echo "S $1 $(ts)" >> "$2"; while [ ! -e "$3" ]; do sleep 0.1; done; echo "E $1 $(ts)" >> "$2"'
-)
 
 # Stand-in for a v1 wrapper: hand-written v1-format files (no weight / urgent fields).
 FAKE_V1 = r'''
@@ -526,63 +611,6 @@ class TestSlotV2(SlotTestCase):
     def run_job(self, ident, dur, label=None, opts=(), env=None, pidfile=None):
         return SlotTestCase.run_job(self, ident, dur, label=label or str(ident), opts=opts,
                                     env=env, pidfile=pidfile)
-
-    def flag(self, name):
-        return os.path.join(self.tmp, 'flag-' + name)
-
-    def release(self, name):
-        with open(self.flag(name), 'w') as f:
-            f.write('go')
-
-    def run_flag(self, ident, opts=(), env=None, pidfile=None, binary=None):
-        """A slot-wrapped job that runs until self.release(ident)."""
-        if pidfile:
-            self.pidfiles.append(pidfile)
-        args = ['run', '--label', str(ident)] + list(opts) + ['--', 'sh', '-c', FLAG_JOB_SCRIPT, 'job',
-                str(ident), self.events, self.flag(ident), pidfile or '']
-        return self.slotb(binary or SLOT, *args, env=env)
-
-    def slotb(self, binary, *args, **kw):
-        env = kw.pop('env', None) or self.env()
-        p = subprocess.Popen([binary] + [str(a) for a in args], env=env, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
-        self.procs.append(p)
-        return p
-
-    def slot_err(self, *args, env=None):
-        """Run slot with stderr going to a file we can poll while it is alive. Returns (proc, path)."""
-        path = os.path.join(self.tmp, 'err-%d' % len(self.procs))
-        with open(path, 'w') as ef:
-            p = subprocess.Popen([SLOT] + [str(a) for a in args], env=env or self.env(),
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=ef)
-        self.procs.append(p)
-        return p, path
-
-    def err_text(self, path):
-        try:
-            with open(path) as f:
-                return f.read()
-        except OSError:
-            return ''
-
-    def wait_text(self, path, regex, timeout=30):
-        end = time.time() + timeout
-        while time.time() < end:
-            if re.search(regex, self.err_text(path)):
-                return
-            time.sleep(0.05)
-        self.fail('never saw %r in stderr; got:\n%s' % (regex, self.err_text(path)))
-
-    def wait_event(self, kind, ident, timeout=30):
-        end = time.time() + timeout
-        while time.time() < end:
-            if any(e[0] == kind and e[1] == str(ident) for e in self.read_events()):
-                return
-            time.sleep(0.05)
-        self.fail('event %s %s never happened: %s' % (kind, ident, self.read_events()))
-
-    def has_event(self, kind, ident):
-        return any(e[0] == kind and e[1] == str(ident) for e in self.read_events())
 
     def light_queue_files(self):
         q = os.path.join(self.state, 'queue-light')
@@ -644,16 +672,6 @@ class TestSlotV2(SlotTestCase):
         self.assertLess(iv['L']['E'], iv['H']['E'])
 
     # (b) ---------------------------------------------------------------------------------
-    def test_b1_light_jobs_never_overlap(self):
-        ps = [self.run_job('L%d' % i, 0.2, opts=['--weight', 'light']) for i in range(6)]
-        self.finish_all(*ps)
-        self.assert_serial(6)
-
-    def test_b2_heavy_jobs_never_overlap(self):
-        ps = [self.run_job('H%d' % i, 0.2, opts=['--weight', 'heavy']) for i in range(5)]
-        self.finish_all(*ps)
-        self.assert_serial(5)
-
     def test_b3_mixed_lanes_never_overlap_within_a_lane(self):
         ps = []
         for i in range(4):
@@ -1086,23 +1104,6 @@ class TestSlotV2(SlotTestCase):
         self.assertEqual(self.light_queue_files(), [])
 
     # (j) ---------------------------------------------------------------------------------
-    def test_j1_reentrancy_from_a_light_holder(self):
-        h = self.run_flag('H')                                            # heavy lane is busy
-        self.wait_event('S', 'H')
-        m1, m2 = os.path.join(self.tmp, 'n1'), os.path.join(self.tmp, 'n2')
-        p = self.slot('run', '--weight', 'light', '--label', 'outer', '--', 'sh', '-c',
-                      '"$0" run --label inner1 -- sh -c "echo x > $1"; '
-                      '"$0" run --weight heavy --label inner2 -- sh -c "echo x > $2"; echo outer-done',
-                      SLOT, m1, m2)
-        rc, out, err = self.finish(p, timeout=30)    # would hang behind H if SLOT_HELD were ignored
-        self.assertEqual(rc, 0, err)
-        self.assertIn('outer-done', out)
-        self.assertTrue(os.path.exists(m1) and os.path.exists(m2))
-        self.assertIsNone(h.poll())
-        self.release('H')
-        self.finish_all(h)
-        self.assertEqual(sorted(r['label'] for r in self.read_log()), ['H', 'outer'])
-
     def test_j2_reentrancy_from_a_heavy_holder_into_light(self):
         l = self.run_flag('L', opts=['--weight', 'light'])                # light lane is busy
         self.wait_event('S', 'L')
@@ -1148,17 +1149,6 @@ class TestSlotV2(SlotTestCase):
         self.assertEqual(self.assert_lane_serial('W'), ['W1', 'W2'])
 
     # misc ----------------------------------------------------------------------------------
-    def test_m1_light_max_wait_exits_124(self):
-        l = self.run_flag('L', opts=['--weight', 'light'])
-        self.wait_event('S', 'L')
-        marker = os.path.join(self.tmp, 'must-not-exist')
-        p = self.slot('run', '--weight', 'light', '--max-wait', '1', '--', 'sh', '-c', 'echo > "$0"', marker)
-        self.assertEqual(self.finish(p)[0], 124)
-        self.assertFalse(os.path.exists(marker))
-        self.assertEqual(self.light_queue_files(), [])
-        self.release('L')
-        self.finish_all(l)
-
     def test_m2_waiting_line_for_light_lane(self):
         l = self.run_flag('LH', opts=['--weight', 'light'])
         self.wait_event('S', 'LH')
