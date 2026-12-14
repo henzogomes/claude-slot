@@ -77,7 +77,12 @@ class Meter(unittest.TestCase):
         class St: pass
         st = St(); st.dir = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
         os.environ['SLOT_METER_SECONDS'] = '1'
-        busy = subprocess.Popen([sys.executable, '-c', 'import time\nx=bytearray(b\'\\x01\')*(60*1024*1024)\nt=time.time()\nwhile time.time()-t<3.5: pass'])
+        # 60 MB of random bytes, every page written again and again: memory of one repeated byte
+        # that is never touched again is what macOS compresses first, and the RSS then drops.
+        busy = subprocess.Popen([sys.executable, '-c',
+                                 'import os, time\nx = bytearray(os.urandom(60 * 1024 * 1024))\n'
+                                 't = time.time()\nwhile time.time() - t < 3.5:\n'
+                                 '    for i in range(0, len(x), 4096): x[i] ^= 1'])
         try:
             meter = m.JobMeter(st, busy.pid, 999999).start()
             time.sleep(2.5)
