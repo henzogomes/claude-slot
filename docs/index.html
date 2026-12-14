@@ -956,7 +956,10 @@ function makeSim(el) {
     try {
       const cv = document.createElement('canvas');
       cv.className = 'genie-gl'; cv.hidden = true;
-      const gl = cv.getContext('webgl', {premultipliedAlpha: true, alpha: true, antialias: true});
+      const opts = {premultipliedAlpha: true, alpha: true, antialias: true};
+      // WebGL2 can build mipmaps for any picture size, so the shrinking window stays smooth instead of jagged
+      const gl = cv.getContext('webgl2', opts) || cv.getContext('webgl', opts);
+      const mip = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
       if (!gl) return GL;
       const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
       const pr = gl.createProgram();
@@ -970,20 +973,22 @@ function makeSim(el) {
       gl.enableVertexAttribArray(ap); gl.vertexAttribPointer(ap, 2, gl.FLOAT, false, 16, 0);
       gl.enableVertexAttribArray(at); gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 16, 8);
       const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mip ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+      if (aniso && mip) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
       gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       cv.addEventListener('webglcontextlost', e => { e.preventDefault(); GL = null; });
       view.appendChild(cv);
-      GL = {cv, gl, res: gl.getUniformLocation(pr, 'res')};
+      GL = {cv, gl, mip, res: gl.getUniformLocation(pr, 'res')};
     } catch (e) { GL = null; }
     return GL;
   };
   const genieGL = (opening, done) => {
-    const {cv, gl, res} = GL;
+    const {cv, gl, mip, res} = GL;
     const g = peekBtn.getBoundingClientRect(), w0 = win.getBoundingClientRect(), m = 110;
     const pd = Math.min(2, window.devicePixelRatio || 1), snapPx = v => Math.round(v * pd) / pd;
     const w = {left: snapPx(w0.left), top: snapPx(w0.top), width: snapPx(w0.width), height: snapPx(w0.height)};
@@ -997,6 +1002,7 @@ function makeSim(el) {
     gl.viewport(0, 0, cv.width, cv.height);
     gl.uniform2f(res, vw, vh);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, snap);
+    if (mip) gl.generateMipmap(gl.TEXTURE_2D);
     if (gl.getError()) throw new Error('texture upload failed');
     const vtx = new Float32Array((M + 1) * 2 * 4);
     const D = opening ? 480 : 400, t0 = performance.now();

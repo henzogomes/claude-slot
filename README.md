@@ -3,6 +3,11 @@
 A Claude Code plugin that packages **slot**, a machine-wide job queue for heavy developer jobs:
 test runs, typechecks, builds and pushes whose git hooks run them.
 
+**Presentation:** [henzogomes.github.io/claude-slot](https://henzogomes.github.io/claude-slot/), a short tour in
+English and Portuguese with a live simulation of the queue.
+
+![slot status: one heavy job and two light jobs running, three heavy jobs and one light job waiting, and the recently finished jobs](docs/slot-status.png)
+
 When several Claude Code sessions (and their sub-agents) share one machine, they tend to start
 test suites and pushes at the same time. Four suites at once can push the load average past 40,
 fill swap and make every run slower than running them one after the other. slot puts those jobs
@@ -20,11 +25,6 @@ in one queue per machine:
   slept, and the machine is kept from idle-sleeping while a job runs (macOS `caffeinate`, Linux
   `systemd-inhibit` where systemd runs).
 - **Visible.** `slot status` shows who runs, who waits and why; `slot stats` analyses the log.
-
-![slot status: one heavy job and two light jobs running, three heavy jobs and one light job waiting, and the recently finished jobs](docs/slot-status.png)
-
-A short presentation of slot, in English and Portuguese, with a live simulation of the queue:
-https://henzogomes.github.io/claude-slot/
 
 The plugin adds `slot` to the Bash tool's PATH, a SessionStart hook that tells every session how
 to use the queue, a PreToolUse guard that notices heavy commands run outside it, and three
