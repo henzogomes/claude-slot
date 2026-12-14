@@ -3,7 +3,7 @@
 Run (sandbox state dirs only, never the live queue), through the machine-wide queue:
   cd plugins/slot/tests && TMPDIR=<scratch dir> python3 -m unittest -v test_slot_light2
 
-Reuses the harness of test_slot_v2.py (same folder). Every test uses a fresh temp
+Reuses the harness of test_slot_v2_light2.py (same folder). Every test uses a fresh temp
 SLOT_STATE_DIR under $TMPDIR. Processes are only signalled by the exact PID / PGID the test
 captured (harness cleanup); nothing kills by name or pattern.
 """
@@ -15,15 +15,14 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # import the harness from THIS folder only
-import test_slot_v2 as base  # noqa: E402
+import test_slot_v2_light2 as base  # noqa: E402
 
 SLOT = base.SLOT
 HERE = os.path.dirname(os.path.abspath(__file__))
 SLOT_V3 = os.path.join(HERE, 'fixtures', 'slot_v3')    # frozen copy of the installed v3 script
 
-HELPERS = ('flag', 'release', 'run_flag', 'slotb', 'slot_err', 'err_text', 'wait_text',
-           'wait_event', 'has_event', 'status', 'wait_status', 'intervals', 'finish_all',
-           'run_job', 'light_queue_files', 'wait_light_queue')
+HELPERS = ('status', 'wait_status', 'intervals', 'finish_all', 'run_job', 'light_queue_files',
+           'wait_light_queue')
 
 TS = 'ts() { perl -MTime::HiRes=time -e "printf q(%.3f), time"; }; '
 
@@ -127,9 +126,9 @@ class TestTwoLightSeats(Light2):
         c, errp = self.slot_err('run', '--weight', 'light', '--label', 'L3', '--', 'sh', '-c',
                                 base.FLAG_JOB_SCRIPT, 'job', 'L3', self.events, self.flag('L3'), '')
         self.wait_light_queue(1)
-        self.not_started('L3')
         self.wait_text(errp, r"queued #1 \(0 ahead\) \[light lane\] behind 'L1' running \d+s and "
                              r"'L2' running \d+s \(waiting: 2 light jobs running \(max 2\)\)")
+        self.assertFalse(self.has_event('S', 'L3'))
         self.assertEqual(self.lt(self.status('--json'))['waiting'], '2 light jobs running (max 2)')
         self.release('L1')
         self.wait_event('S', 'L3', timeout=15)                       # takes the freed seat
@@ -168,7 +167,7 @@ class TestTwoLightSeats(Light2):
         self.atomic_write(km, '1\n')
         b = self.light('L2')
         self.wait_light_queue(1)
-        self.not_started('L2')
+        self.waits('L2', r'light_max=1, file ')
         lt = self.lt(self.status('--json'))
         self.assertEqual((lt['light_max'], lt['running']), (1, 1))
         self.assertIn('a light job is running (light_max=1, file ', lt['waiting'])
@@ -190,7 +189,7 @@ class TestTwoLightSeats(Light2):
         self.wait_event('S', 'L1')
         b = self.light('L2')
         self.wait_light_queue(1)
-        self.not_started('L2', 1.5)
+        self.waits('L2', r'light_max=1, file .*invalid')
         lt = self.lt(self.status('--json'))
         self.assertEqual(lt['light_max'], 1)
         self.assertIn('(invalid)', lt['light_max_src'])
@@ -220,7 +219,7 @@ class TestTwoLightSeats(Light2):
         self.wait_light_queue(1)
         n = self.light('N')                                           # v4 waiter behind it
         self.wait_light_queue(2)
-        self.not_started('N')                                         # seat 2 is free but off
+        self.waits('N')                                               # seat 2 is free but off
         self.not_started('O', 0.1)
         lt = self.lt(self.status('--json'))
         self.assertEqual([(q['label'], q['old_ticket']) for q in lt['queue']],
