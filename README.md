@@ -180,15 +180,31 @@ is killed with `kill -9` or crashes does not, so slot checks the session itself,
 | running, `SLOT_ORPHAN=stop` | The job is stopped as if its wrapper got SIGTERM (its process group gets SIGTERM, the seat is freed), logged with `orphan: "stopped"`. |
 
 **Move to background and exit.** With a background task running, `/exit` offers to move the
-session to the background. Its process then exits, but the session goes on inside a
-`claude daemon run ... --spawned-by {..."pid": <session pid>}` process, and its jobs are meant to
-keep going. So when the session's process looks gone, slot looks for a daemon that names it and,
-when it finds one, watches that daemon instead: the job stays owned (`slot status` shows
-`session in background`, the records get `owner_moved_to` with the daemon's pid) until the daemon
-is gone too. While any other daemon runs, or one whose `--spawned-by` slot cannot read, the
-session counts as alive: one daemon can host several background sessions while naming only the
-first, and a changed format must never drop a job. A session counts as gone only when its process
-is gone and no daemon is running at all.
+session to the background. Its process then exits, but the session goes on, with a new process id
+and a new session id, under a `claude daemon run` process that several moved sessions can share.
+Its jobs are meant to keep going. Claude Code keeps one `<pid>.json` file per session in
+`~/.claude/sessions`, and a moved session's file has `kind: "bg"` and the same project folder
+(`cwd`) as before. So `slot run` also records the session's project folder (`owner_cwd`, read from
+its own session file), and when the session's process looks gone, slot looks through the session
+files for a live `kind: "bg"` session with the same project folder. When it finds one, it watches that process
+instead: the job stays owned (`slot status` shows `session in background`, the records get
+`owner_moved_to` with that pid) until no such session is left. Two sessions in the same folder keep
+each other's jobs, the safe direction.
+
+- **Grace.** The move takes a moment, so a session counts as gone only after it has been missing
+  for `SLOT_OWNER_GRACE` seconds (default 30) with nothing found in that time.
+- **Fallback.** When the project folder could not be recorded, or a check finds something it
+  cannot read (the sessions folder, a session file that does not parse, a background session file
+  without `cwd` or `pid`), slot uses the older daemon rule for that check: while any
+  `claude daemon run` is running, the session counts as alive. When everything was read and
+  nothing matches, the session is gone after the grace, even while background sessions of other
+  projects run.
+- **Why a job was kept.** The holder record (`slot status --json`) and the log record carry
+  `owner_kept_by`: `"bg-session"` (kept by a background session in the same folder, which could be
+  another session's), `"daemon-fallback"` (kept at least once by the daemon rule) or `null`, plus
+  `owner_kept_at` (the first time) and `owner_bg_matches` (the most same-folder background
+  sessions seen at once). `slot log` tags those records `kept-by=...`, so a week of logs shows how
+  often cleanup was held back.
 
 Set `SLOT_ORPHAN` like `SLOT_GUARD`, in the `env` block of your Claude Code settings. Without
 `CLAUDE_PID` (a terminal outside Claude Code) nothing is watched, and `SLOT_OWNER_WATCH=0` turns

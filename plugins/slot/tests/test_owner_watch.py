@@ -16,7 +16,7 @@ loader.exec_module(m)
 
 BASE_ENV = dict(os.environ)
 for k in list(BASE_ENV):
-    if k.startswith('SLOT_') or k in ('CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID'):
+    if k.startswith('SLOT_') or k in ('CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONFIG_DIR'):
         BASE_ENV.pop(k)
 
 # The job waits for a `go` file (at most 30 s), so each test decides when it ends.
@@ -86,6 +86,34 @@ def start_fake_daemon(base, spawned):
         end_owner(p)
         raise
     return p
+
+
+def proc_start_text(pid):
+    """The procStart a Claude Code session file carries for a process: macOS `ps -o lstart` in UTC;
+    elsewhere this process's start as slot reads it."""
+    if sys.platform == 'darwin':
+        out = subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True,
+                             env=dict(os.environ, TZ='UTC0', LC_ALL='C')).stdout
+        return ' '.join(out.split())
+    return m.process_identity(pid)[1]
+
+
+def write_session(folder, pid_, kind, project, **extra):
+    """A session file like the ones Claude Code writes to ~/.claude/sessions/<pid>.json (made-up
+    values): cwd = project. extra overrides keys; None drops one (cwd=None: no cwd)."""
+    data = {'pid': pid_, 'sessionId': '00000000-0000-4000-8000-%012d' % pid_, 'cwd': project, 'kind': kind,
+            'entrypoint': 'cli', 'name': 'test-session', 'status': 'idle', 'startedAt': 1700000000000,
+            'updatedAt': 1700000000000, 'version': '0.0.0', 'pidDomain': sys.platform}
+    for k, v in extra.items():
+        if v is None:
+            data.pop(k, None)
+        else:
+            data[k] = v
+    path = os.path.join(folder, '%d.json' % pid_)
+    with open(path + '.tmp', 'w') as f:
+        json.dump(data, f)
+    os.replace(path + '.tmp', path)
+    return path
 
 
 SAMPLE = '/opt/tools/bin/claude daemon run --origin transient --spawned-by '
@@ -261,6 +289,285 @@ class WatchFollowsDaemon(unittest.TestCase):
         self.assertEqual(calls, [])
 
 
+class SessionsFolder(object):
+    """A fake ~/.claude/sessions folder, two project folders, and live dummy processes."""
+    def setUp(self):
+        self.base = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
+        self.dir = os.path.join(self.base, 'sessions')
+        self.proj = os.path.join(self.base, 'project-a')
+        self.other = os.path.join(self.base, 'project-b')
+        for d in (self.dir, self.proj, self.other):
+            os.makedirs(d)
+        self.procs = []
+
+    def tearDown(self):
+        for p in self.procs:
+            end_owner(p)
+
+    def live(self):
+        p = start_owner()
+        self.procs.append(p)
+        return p
+
+    def dead(self):
+        p = start_owner()
+        end_owner(p)
+        return p
+
+
+class BgSessionFind(SessionsFolder, unittest.TestCase):
+    """find_bg_session: a live `kind: "bg"` session file in the owner's project folder means the
+    session moved to the background; doubt means fall back to the daemon rule."""
+    def find(self, folder=None, sessions=None):
+        return m.find_bg_session(folder or self.proj, sessions=sessions or self.dir)
+
+    def test_bg_session_in_the_same_folder_is_a_move(self):
+        p = self.live()
+        write_session(self.dir, p.pid, 'bg', self.proj)
+        self.assertEqual(self.find(), ('moved', p.pid, m.process_identity(p.pid)[1], 1))
+
+    def test_interactive_session_in_the_same_folder_is_not(self):
+        p = self.live()
+        write_session(self.dir, p.pid, 'interactive', self.proj)
+        self.assertEqual(self.find()[0], 'none')
+
+    def test_bg_session_in_another_folder_is_not(self):
+        p = self.live()
+        write_session(self.dir, p.pid, 'bg', self.other)
+        self.assertEqual(self.find()[0], 'none')
+
+    def test_dead_bg_session_is_not(self):
+        write_session(self.dir, self.dead().pid, 'bg', self.proj)
+        self.assertEqual(self.find()[0], 'none')
+
+    def test_empty_folder_is_none(self):
+        self.assertEqual(self.find()[0], 'none')
+
+    def test_unreadable_folder_is_unknown(self):
+        self.assertEqual(self.find(sessions=os.path.join(self.base, 'missing'))[0], 'unknown')
+
+    def test_bad_bg_file_is_unknown(self):
+        p = self.live()
+        for extra in ({'cwd': None}, {'pid': None}, {'pid': 'x'}, {'cwd': 42}, {'cwd': ''}):
+            path = write_session(self.dir, p.pid, 'bg', self.proj, **extra)
+            self.assertEqual(self.find()[0], 'unknown', extra)
+            os.unlink(path)
+
+    def test_unparseable_session_file_is_unknown(self):
+        with open(os.path.join(self.dir, '4242.json'), 'w') as f:
+            f.write('{"pid": 4242, "kind": "bg", "cwd": ')
+        self.assertEqual(self.find()[0], 'unknown')
+
+    def test_other_files_are_ignored(self):
+        with open(os.path.join(self.dir, '4242.0123abcd.key'), 'w') as f:
+            f.write('not json')
+        with open(os.path.join(self.dir, 'notes.txt'), 'w') as f:
+            f.write('{')
+        with open(os.path.join(self.dir, '4343.json'), 'w') as f:
+            json.dump({'procStart': 'x', 'pidDomain': 'darwin'}, f)          # no kind: not a session
+        os.makedirs(os.path.join(self.dir, 'sub.json'))
+        self.assertEqual(self.find()[0], 'none')
+
+    def test_a_match_wins_over_a_bad_file(self):
+        p = self.live()
+        write_session(self.dir, p.pid, 'bg', self.proj)
+        with open(os.path.join(self.dir, '4242.json'), 'w') as f:
+            f.write('{broken')
+        self.assertEqual(self.find()[:2], ('moved', p.pid))
+
+    def test_several_sessions_in_the_same_folder(self):
+        a, b = self.live(), self.live()
+        write_session(self.dir, a.pid, 'bg', self.proj)
+        write_session(self.dir, b.pid, 'bg', self.proj)
+        kind, pid, start, n = self.find()
+        self.assertEqual((kind, n), ('moved', 2))
+        self.assertIn(pid, (a.pid, b.pid))
+
+    def test_a_dead_one_and_a_live_one(self):
+        a = self.live()
+        write_session(self.dir, self.dead().pid, 'bg', self.proj, startedAt=1800000000000)
+        write_session(self.dir, a.pid, 'bg', self.proj)
+        self.assertEqual(self.find()[:2] + self.find()[3:], ('moved', a.pid, 1))
+
+    def test_path_normalisation(self):
+        p = self.live()
+        write_session(self.dir, p.pid, 'bg', self.proj + '/')
+        self.assertEqual(self.find()[:2], ('moved', p.pid))
+        link = os.path.join(self.base, 'link-to-a')
+        os.symlink(self.proj, link)
+        self.assertEqual(self.find(folder=link)[:2], ('moved', p.pid))
+        write_session(self.dir, p.pid, 'bg', os.path.join(link, 'sub', '..'))
+        self.assertEqual(self.find()[:2], ('moved', p.pid))
+
+    def test_proc_start_is_checked(self):
+        p = self.live()
+        write_session(self.dir, p.pid, 'bg', self.proj, procStart=proc_start_text(p.pid))
+        self.assertEqual(self.find()[:2], ('moved', p.pid))
+        # another start time: the PID may have been reused by another process -> doubt
+        other = '1' if sys.platform != 'darwin' else 'Mon Jan  1 00:00:00 2001'
+        write_session(self.dir, p.pid, 'bg', self.proj, procStart=other)
+        self.assertEqual(self.find()[0], 'unknown')
+
+
+class OwnerFolder(SessionsFolder, unittest.TestCase):
+    """owner_folder: the owner session's project folder from <sessions>/<CLAUDE_PID>.json."""
+    def test_reads_cwd(self):
+        write_session(self.dir, 4242, 'interactive', self.proj)
+        self.assertEqual(m.owner_folder(4242, sessions=self.dir), self.proj)
+        with Env(SLOT_CLAUDE_SESSIONS_DIR=self.dir):
+            self.assertEqual(m.owner_folder(4242), self.proj)
+
+    def test_default_folder_honours_home_and_config_dir(self):
+        home = os.path.join(self.base, 'home')
+        with Env(SLOT_CLAUDE_SESSIONS_DIR=None, CLAUDE_CONFIG_DIR=None, HOME=home):
+            self.assertEqual(m.claude_sessions_dir(), os.path.join(home, '.claude', 'sessions'))
+        with Env(SLOT_CLAUDE_SESSIONS_DIR=None, CLAUDE_CONFIG_DIR=os.path.join(self.base, 'cfg'), HOME=home):
+            self.assertEqual(m.claude_sessions_dir(), os.path.join(self.base, 'cfg', 'sessions'))
+        with Env(SLOT_CLAUDE_SESSIONS_DIR=self.dir, CLAUDE_CONFIG_DIR=None, HOME=home):
+            self.assertEqual(m.claude_sessions_dir(), self.dir)
+
+    def test_missing_or_bad_file_is_none(self):
+        self.assertIsNone(m.owner_folder(4242, sessions=self.dir))
+        self.assertIsNone(m.owner_folder(4242, sessions=os.path.join(self.base, 'missing')))
+        write_session(self.dir, 4242, 'interactive', self.proj, cwd=None)
+        self.assertIsNone(m.owner_folder(4242, sessions=self.dir))
+        write_session(self.dir, 4242, 'interactive', 'relative/path')
+        self.assertIsNone(m.owner_folder(4242, sessions=self.dir))
+        with open(os.path.join(self.dir, '4242.json'), 'w') as f:
+            f.write('[1, 2')
+        self.assertIsNone(m.owner_folder(4242, sessions=self.dir))
+
+    def test_owner_watch_records_folder_and_grace(self):
+        p = self.live()
+        write_session(self.dir, p.pid, 'interactive', self.proj)
+        with Env(CLAUDE_PID=str(p.pid), SLOT_OWNER_WATCH=None, SLOT_CLAUDE_SESSIONS_DIR=self.dir,
+                 SLOT_OWNER_GRACE=None):
+            w = m.owner_watch()
+        self.assertEqual((w.owner_pid, w.folder, w.grace), (p.pid, self.proj, 30.0))
+        with Env(CLAUDE_PID=str(p.pid), SLOT_OWNER_WATCH=None,
+                 SLOT_CLAUDE_SESSIONS_DIR=os.path.join(self.base, 'missing'), SLOT_OWNER_GRACE='2.5'):
+            w = m.owner_watch()
+        self.assertEqual((w.folder, w.grace), (None, 2.5))
+
+
+class WatchFollowsBgSession(SessionsFolder, unittest.TestCase):
+    """OwnerWatch with a recorded project folder: follow a same-folder bg session; otherwise gone
+    after the grace even while daemons run; doubt falls back to the daemon rule."""
+    def setUp(self):
+        SessionsFolder.setUp(self)
+        self.real_find = m.find_session_daemon
+        self.daemon_rule = ('unknown', None, None)          # as if a daemon for another folder ran
+        self.daemon_calls = []
+        m.find_session_daemon = lambda pids, scan=None: self.daemon_calls.append(pids) or self.daemon_rule
+        self.env = Env(SLOT_CLAUDE_SESSIONS_DIR=self.dir)
+        self.env.__enter__()
+
+    def tearDown(self):
+        self.env.__exit__()
+        m.find_session_daemon = self.real_find
+        SessionsFolder.tearDown(self)
+
+    def watch(self, grace=0.0, folder='default'):
+        owner = self.live()
+        write_session(self.dir, owner.pid, 'interactive', self.proj)
+        w = m.OwnerWatch(owner.pid, m.process_identity(owner.pid)[1], 100.0,
+                         folder=self.proj if folder == 'default' else folder, grace=grace)
+        self.assertFalse(w.check(force=True))
+        return owner, w
+
+    def lose(self, owner):
+        end_owner(owner)
+        os.unlink(os.path.join(self.dir, '%d.json' % owner.pid))
+
+    def test_follows_a_bg_session_in_the_same_folder(self):
+        owner, w = self.watch(grace=30.0)
+        moves = []
+        w.on_move = lambda: moves.append(w.moved_to)
+        bg = self.live()
+        write_session(self.dir, bg.pid, 'bg', self.proj)
+        self.lose(owner)
+        self.assertFalse(w.check(force=True))
+        self.assertEqual((w.pid, w.moved_to, w.owner_pid), (bg.pid, bg.pid, owner.pid))
+        self.assertEqual((w.kept_by, w.bg_matches, moves), ('bg-session', 1, [bg.pid]))
+        self.assertIsNotNone(w.kept_at)
+        self.assertEqual(self.daemon_calls, [])                 # the daemon rule was never needed
+        self.assertFalse(w.check(force=True))                   # the bg session lives
+        end_owner(bg)
+        self.assertFalse(w.check(force=True))                   # missing, but inside the grace
+        w.grace = 0.0
+        self.assertTrue(w.check(force=True))
+        self.assertEqual(w.moved_to, bg.pid)
+
+    def test_bg_in_another_folder_and_a_daemon_is_gone_after_the_grace(self):
+        owner, w = self.watch(grace=0.5)
+        bg = self.live()
+        write_session(self.dir, bg.pid, 'bg', self.other)
+        self.lose(owner)
+        self.assertFalse(w.check(force=True))
+        time.sleep(0.6)
+        self.assertTrue(w.check(force=True))
+        self.assertEqual((w.moved_to, w.kept_by), (None, None))
+        self.assertEqual(self.daemon_calls, [])
+
+    def test_a_bg_file_written_after_a_second_is_found(self):
+        owner, w = self.watch(grace=5.0)
+        self.lose(owner)
+        self.assertFalse(w.check(force=True))
+        time.sleep(1.0)
+        bg = self.live()
+        write_session(self.dir, bg.pid, 'bg', self.proj)
+        self.assertFalse(w.check(force=True))
+        self.assertEqual(w.moved_to, bg.pid)
+
+    def test_bad_bg_file_falls_back_to_the_daemon_rule(self):
+        owner, w = self.watch()
+        bg = self.live()
+        write_session(self.dir, bg.pid, 'bg', self.proj, cwd=None)
+        self.lose(owner)
+        self.assertFalse(w.check(force=True))                   # a daemon runs: kept
+        self.assertEqual((w.kept_by, w.moved_to), ('daemon-fallback', None))
+        kept_at = w.kept_at
+        self.assertIsNotNone(kept_at)
+        self.assertFalse(w.check(force=True))
+        self.assertEqual(w.kept_at, kept_at)                    # the first time stays
+        self.daemon_rule = ('none', None, None)                 # no daemon left
+        self.assertTrue(w.check(force=True))
+        self.assertEqual(w.kept_by, 'daemon-fallback')
+
+    def test_unreadable_sessions_folder_falls_back(self):
+        owner, w = self.watch()
+        self.lose(owner)
+        with Env(SLOT_CLAUDE_SESSIONS_DIR=os.path.join(self.base, 'missing')):
+            self.assertFalse(w.check(force=True))
+            self.assertEqual(w.kept_by, 'daemon-fallback')
+            self.daemon_rule = ('none', None, None)
+            self.assertTrue(w.check(force=True))
+
+    def test_no_owner_folder_uses_the_daemon_rule(self):
+        owner, w = self.watch(folder=None)
+        bg = self.live()
+        write_session(self.dir, bg.pid, 'bg', self.proj)       # not looked at without a folder
+        self.daemon_rule = ('moved', 9001, 'd1')
+        self.lose(owner)
+        self.assertFalse(w.check(force=True))
+        self.assertEqual((w.pid, w.moved_to, w.kept_by), (9001, 9001, 'daemon-fallback'))
+
+    def test_the_next_same_folder_session_is_followed(self):
+        owner, w = self.watch()
+        a = self.live()
+        write_session(self.dir, a.pid, 'bg', self.proj, startedAt=1700000000002)
+        b = self.live()
+        write_session(self.dir, b.pid, 'bg', self.proj, startedAt=1700000000001)
+        self.lose(owner)
+        self.assertFalse(w.check(force=True))
+        self.assertEqual((w.moved_to, w.bg_matches), (a.pid, 2))    # the newest first
+        end_owner(a)
+        self.assertFalse(w.check(force=True))
+        self.assertEqual((w.moved_to, w.bg_matches), (b.pid, 2))
+        end_owner(b)
+        self.assertTrue(w.check(force=True))
+
+
 class Units(unittest.TestCase):
     def test_parse_proc_state_start(self):
         text = '4242 (my (odd) prog) S 1 4242 4242 0 -1 4194560 100 0 0 0 7 3 0 0 20 0 1 0 987654 1000 50'
@@ -360,6 +667,8 @@ class Wrapper(unittest.TestCase):
         self.state = os.path.join(self.base, 'state')
         self.home = os.path.join(self.base, 'home')
         os.makedirs(self.home)
+        self.sessions = os.path.join(self.base, 'sessions')
+        os.makedirs(self.sessions)
         self.procs = []
 
     def tearDown(self):
@@ -378,7 +687,8 @@ class Wrapper(unittest.TestCase):
     def env(self, **kv):
         e = dict(BASE_ENV, SLOT_STATE_DIR=self.state, HOME=self.home, SLOT_OWNER_POLL='0.3',
                  SLOT_SKIP_FOREIGN_CHECK='1', SLOT_METER='0', SLOT_KEEP_AWAKE='0',
-                 SLOT_RULES=os.path.join(self.base, 'no-rules.json'), SLOT_LOAD_MAX_SECONDS='0')
+                 SLOT_RULES=os.path.join(self.base, 'no-rules.json'), SLOT_LOAD_MAX_SECONDS='0',
+                 SLOT_OWNER_GRACE='0', SLOT_CLAUDE_SESSIONS_DIR=self.sessions)
         for k, v in kv.items():
             if v is None:
                 e.pop(k, None)
@@ -667,6 +977,117 @@ class Wrapper(unittest.TestCase):
         finally:
             end_owner(owner)
 
+
+    # Folder match: the owner session's project folder (cwd of its session file) is recorded; a
+    # session moved to the background is the live `kind: "bg"` session file in the same folder.
+
+    def test_jobs_follow_a_bg_session_in_the_same_folder(self):
+        proj = self.job_dir('project-a')
+        owner = start_owner()
+        dummy = start_owner()
+        self.procs.append(dummy)
+        try:
+            write_session(self.sessions, owner.pid, 'interactive', proj)
+            env = self.env(CLAUDE_PID=str(owner.pid), SLOT_OWNER_GRACE='2')
+            rdir = self.job_dir('run')
+            r = self.slot_run(['--label', 'bg-run'], env, rdir)
+            self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(rdir, 'started'))))
+            qdir = self.job_dir('queued')
+            q = self.slot_run(['--label', 'bg-queued'], env, cmd=['sh', '-c', 'touch "$1/ran"', 'sh', qdir])
+            self.assertTrue(wait_for(lambda: self.queued('heavy', 'bg-queued')), 'never queued')
+            self.assertEqual(self.holders('heavy')[0]['owner_cwd'], proj)
+            end_owner(owner)
+            os.unlink(os.path.join(self.sessions, '%d.json' % owner.pid))    # deleted when it exits
+            write_session(self.sessions, dummy.pid, 'bg', proj)
+            moved = wait_for(lambda: [h for h in self.holders('heavy') if h.get('owner_moved_to')], timeout=10)
+            self.assertTrue(moved, self.holders('heavy'))
+            h = moved[0]
+            self.assertEqual((h['owner_moved_to'], h['owner_kept_by'], h['owner_bg_matches']),
+                             (dummy.pid, 'bg-session', 1))
+            self.assertIsInstance(h['owner_kept_at'], (int, float))
+            self.assertIs(h['owner_gone'], False)
+            time.sleep(3.0)                                          # past the grace: still kept
+            self.assertIsNone(q.poll())
+            self.assertTrue(self.queued('heavy', 'bg-queued'))
+            self.assertIs(self.holders('heavy')[0]['owner_gone'], False)
+            self.assertIn('SESSION IN BACKGROUND', self.status_text(verbose=True))
+            t0 = time.time()
+            end_owner(dummy)
+            rc = q.wait(timeout=20)
+            err = q.stderr.read().decode()
+            self.assertEqual(rc, 69, err)
+            self.assertGreaterEqual(time.time() - t0, 1.5)           # only after the grace
+            rq = self.log('bg-queued')[0]
+            self.assertEqual((rq['orphan'], rq['owner_moved_to'], rq['owner_kept_by'], rq['owner_cwd']),
+                             ('left_queue', dummy.pid, 'bg-session', proj))
+            self.assertIsInstance(rq['owner_kept_at'], (int, float))
+            gone = wait_for(lambda: [h for h in self.holders('heavy') if h.get('owner_gone')], timeout=10)
+            self.assertTrue(gone, self.holders('heavy'))
+            self.assertIsNone(r.poll())                              # still running
+            open(os.path.join(rdir, 'go'), 'w').close()
+            self.assertEqual(r.wait(timeout=20), 0, r.stderr.read().decode())
+            rr = self.log('bg-run')[0]
+            self.assertEqual((rr['orphan'], rr['owner_moved_to'], rr['owner_kept_by'], rr['owner_bg_matches']),
+                             ('kept', dummy.pid, 'bg-session', 1))
+            self.assertFalse(os.path.exists(os.path.join(qdir, 'ran')))
+            log_text = subprocess.run([sys.executable, SLOT, 'log'], env=self.env(), capture_output=True,
+                                      text=True).stdout
+            self.assertIn('kept-by=bg-session', log_text)
+        finally:
+            end_owner(owner)
+            end_owner(dummy)
+
+    def test_bg_session_of_another_folder_and_a_daemon_do_not_keep_the_job(self):
+        bdir = self.job_dir('blocker')
+        blocker = self.slot_run(['--label', 'blocker'], self.env(), bdir)
+        self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(bdir, 'started'))))
+        proj, other = self.job_dir('project-a'), self.job_dir('project-b')
+        owner = start_owner()
+        dummy = start_owner()
+        self.procs.append(dummy)
+        try:
+            write_session(self.sessions, owner.pid, 'interactive', proj)
+            q = self.slot_run(['--label', 'other-folder'], self.env(CLAUDE_PID=str(owner.pid), SLOT_OWNER_GRACE='1'),
+                              cmd=['true'])
+            self.assertTrue(wait_for(lambda: self.queued('heavy', 'other-folder')), 'never queued')
+            write_session(self.sessions, dummy.pid, 'bg', other)
+            self.daemon(spawned_by(dummy.pid, other))        # the daemon rule alone counts this alive
+            end_owner(owner)
+            os.unlink(os.path.join(self.sessions, '%d.json' % owner.pid))
+            self.assertEqual(q.wait(timeout=20), 69, q.stderr.read().decode())
+            r = self.log('other-folder')[0]
+            self.assertEqual((r['orphan'], r['owner_moved_to'], r['owner_kept_by']), ('left_queue', None, None))
+            open(os.path.join(bdir, 'go'), 'w').close()
+            self.assertEqual(blocker.wait(timeout=20), 0)
+        finally:
+            end_owner(owner)
+            end_owner(dummy)
+
+    def test_bad_bg_file_and_a_daemon_keep_the_job_and_say_so(self):
+        bdir = self.job_dir('blocker')
+        blocker = self.slot_run(['--label', 'blocker'], self.env(), bdir)
+        self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(bdir, 'started'))))
+        proj = self.job_dir('project-a')
+        owner = start_owner()
+        try:
+            write_session(self.sessions, owner.pid, 'interactive', proj)
+            q = self.slot_run(['--label', 'fallback'], self.env(CLAUDE_PID=str(owner.pid)), cmd=['true'])
+            self.assertTrue(wait_for(lambda: self.queued('heavy', 'fallback')), 'never queued')
+            with open(os.path.join(self.sessions, '4242.json'), 'w') as f:
+                f.write('{"kind": "bg", "cwd": ')                  # cannot be read: doubt
+            dmn = self.daemon(spawned_by(4242, '/work/elsewhere'))
+            end_owner(owner)
+            time.sleep(2.0)
+            self.assertIsNone(q.poll())                             # kept by the daemon rule
+            end_owner(dmn)
+            self.assertEqual(q.wait(timeout=20), 69, q.stderr.read().decode())
+            r = self.log('fallback')[0]
+            self.assertEqual((r['orphan'], r['owner_kept_by']), ('left_queue', 'daemon-fallback'))
+            self.assertIsInstance(r['owner_kept_at'], (int, float))
+            open(os.path.join(bdir, 'go'), 'w').close()
+            self.assertEqual(blocker.wait(timeout=20), 0)
+        finally:
+            end_owner(owner)
 
 if __name__ == '__main__':
     unittest.main()
