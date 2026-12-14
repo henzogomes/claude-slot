@@ -17,4 +17,4 @@ exec env -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u SLOT_RULES -u SLOT_GUARD SLO
   python3 -m unittest \
   test_slot_v2_light2 test_slot_trial test_slot_light2 test_session_tags test_readable_status \
   test_live_status test_foreign_cap test_u_checks test_recent test_stats test_z test_c test_linux_probes \
-  test_rules test_guard test_session_context "$@"
+  test_rules test_guard test_session_context test_owner_watch "$@"

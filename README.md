@@ -80,6 +80,8 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
    - A [rules file](#rules-file) for team- or machine-specific rules (which repositories start
      containers, extra light-lane kinds, commands to refuse).
    - The [guard mode](#the-guard) `SLOT_GUARD` (`warn`, `deny` or `off`).
+   - What happens to a running job whose session is gone: `SLOT_ORPHAN=stop` stops it; by
+     default it is marked and keeps running (see [When a session ends](#when-a-session-ends)).
 
 7. **Updating.** With auto-update on (step 3), there is nothing to do. By hand: run
    `/plugin marketplace update claude-slot`, then `/plugin` to update the installed plugin, and
@@ -127,8 +129,9 @@ Rules of thumb (the SessionStart hook gives sessions the same list):
   unsure, heavy.
 - `--class batch` for full suites and benchmarks, so pushes and targeted tests go first.
 - `--urgent` only for work that blocks a merge or a teammate. It never preempts a running job.
-- Exit 124 = `--max-wait` expired; 70 = slot internal error. In both cases nothing ran: never
-  run the command outside the queue instead.
+- Exit 124 = `--max-wait` expired; 70 = slot internal error; 69 = the session that queued the
+  job ended before its turn. In all three cases nothing ran: never run the command outside the
+  queue instead.
 - `slot run` inside a job that already holds a seat (for example a pre-push hook that calls
   `slot run` itself) runs at once: nested calls never deadlock.
 - To stop a job, signal the PID of its `slot run` wrapper; slot forwards it to the job's process
@@ -161,6 +164,25 @@ typecheck commands are flagged in every folder. Every warning or denial is logge
 `~/.claude/state/slot/guard.jsonl` (time, mode, session id, cwd, command, kind of job). It takes
 about 60-120 ms per Bash call, and any error inside it means it stays silent: it never breaks a
 session.
+
+## When a session ends
+
+A Claude Code session puts its own process id in `CLAUDE_PID` for every command it runs, and
+`slot run` records that process (and its start time, so a reused PID never counts as the same
+session). A session that closes normally signals its commands and the wrapper cleans up; one that
+is killed with `kill -9` or crashes does not, so slot checks the session itself, every 5 seconds
+(`SLOT_OWNER_POLL`), while a job waits and while it runs:
+
+| job | when its session is gone |
+| --- | --- |
+| queued | It leaves the queue **without running the command**, writes one log record (`owner_gone: true`, `orphan: "left_queue"`) and exits **69**. |
+| running | By default it keeps running. `slot status` marks the row `session gone` (`owner_gone` in `--json`), and its log record gets `owner_gone: true`, `orphan: "kept"`. |
+| running, `SLOT_ORPHAN=stop` | The job is stopped as if its wrapper got SIGTERM (its process group gets SIGTERM, the seat is freed), logged with `orphan: "stopped"`. |
+
+Set `SLOT_ORPHAN` like `SLOT_GUARD`, in the `env` block of your Claude Code settings. Without
+`CLAUDE_PID` (a terminal outside Claude Code) nothing is watched, and `SLOT_OWNER_WATCH=0` turns
+the watch off. Any error in the check counts as "alive". A session that is alive but stuck cannot be
+told apart from a busy one, so it is not detected.
 
 ## Rules file
 
