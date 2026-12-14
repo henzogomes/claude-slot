@@ -1,5 +1,5 @@
 """(2026-12-10): time asleep left out of waits/runs; keep the machine awake while a job runs."""
-import importlib.machinery, importlib.util, json, os, subprocess, sys, tempfile, time, unittest
+import importlib.machinery, importlib.util, json, os, subprocess, sys, tempfile, time, types, unittest
 
 SLOT = os.environ.get('SLOT_BIN') or os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, 'bin', 'slot')
 loader = importlib.machinery.SourceFileLoader('slot_c', SLOT)
@@ -32,6 +32,44 @@ class Units(unittest.TestCase):
         self.assertIsNone(m.keep_awake_cmd('linux', 42, none, systemd_booted=True))
         self.assertIsNone(m.keep_awake_cmd('linux', 42, has, systemd_booted=False))   # container / no systemd
         self.assertIsNone(m.keep_awake_cmd('win32', 42, has))
+
+
+class HeavyPartners(unittest.TestCase):
+    """heavy_partners: a wrapper reads the other seats' holder records and the log tail while a
+    finishing partner writes its log record first and removes its holder record second."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
+        self.st = types.SimpleNamespace(logpath=os.path.join(self.dir, 'log.jsonl'), heavy=None)
+        self.real = m.read_holders
+        self.addCleanup(setattr, m, 'read_holders', self.real)
+
+    def write_log(self, **rec):
+        with open(self.st.logpath, 'a') as f:
+            f.write(json.dumps(rec) + '\n')
+
+    def test_partner_that_ends_between_the_two_reads_is_still_found(self):
+        # Deterministic interleaving: the partner finishes (log record written, holder record gone)
+        # after the wrapper's first read and before its second. Whatever the order of the reads,
+        # the partner shows up in one of them.
+        def holders_then_partner_ends(lane):
+            self.write_log(pid=222, label='partner', started_at=100.0, ended_at=190.0)
+            return []
+        m.read_holders = holders_then_partner_ends
+        self.assertEqual(m.heavy_partners(self.st, 'my-token', 111, 100.0, 200.0), ['partner'])
+
+    def test_partner_in_both_places_is_listed_once(self):
+        # its log record is written but its holder record is not removed yet
+        self.write_log(pid=222, label='partner', started_at=100.0, ended_at=190.0)
+        m.read_holders = lambda lane: [(1, {'token': 't2', 'pid': 222, 'label': 'partner',
+                                            'started_at': 100.0})]
+        self.assertEqual(m.heavy_partners(self.st, 'my-token', 111, 100.0, 200.0), ['partner'])
+
+    def test_running_partner_and_own_records_are_handled(self):
+        self.write_log(pid=111, label='me', started_at=100.0, ended_at=190.0)
+        self.write_log(pid=333, label='old', started_at=1.0, ended_at=2.0)
+        m.read_holders = lambda lane: [(1, {'token': 'my-token', 'pid': 111, 'label': 'me', 'started_at': 100.0}),
+                                       (2, {'token': 't4', 'pid': 444, 'label': 'running', 'started_at': 120.0})]
+        self.assertEqual(m.heavy_partners(self.st, 'my-token', 111, 100.0, 200.0), ['running'])
 
 
 class Cli(unittest.TestCase):

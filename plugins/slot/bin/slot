@@ -3057,9 +3057,23 @@ def wait_turn_heavy(st, ticket_path, deadline, on_acquire, watch=None):
 
 
 def heavy_partners(st, my_token, my_pid, started_at, ended_at):
-    """Labels of the heavy jobs that ran at the same time as [started_at, ended_at]: finished
-    ones from the log tail, still-running ones from the other seats' holder records."""
+    """Labels of the heavy jobs that ran at the same time as [started_at, ended_at]: still-running
+    ones from the other seats' holder records, finished ones from the log tail.
+
+    The holder records are read BEFORE the log tail: a finishing job appends its log record first
+    and removes its holder record second, so a partner whose holder record is already gone has
+    already written its log record, and the later log read finds it. A partner seen in both
+    places (log record written, holder record not yet removed) is listed once, by pid."""
     labels = []
+    seen = set()
+    for _, h in read_holders(st.heavy):
+        if h.get('token') == my_token or h.get('preflight'):
+            continue
+        s = h.get('started_at')
+        if isinstance(s, (int, float)) and s < ended_at:
+            labels.append(h.get('label'))
+            if h.get('pid') is not None:
+                seen.add(h.get('pid'))
     try:
         with open(st.logpath, 'rb') as f:
             f.seek(0, os.SEEK_END)
@@ -3075,19 +3089,13 @@ def heavy_partners(st, my_token, my_pid, started_at, ended_at):
             continue
         if not isinstance(r, dict) or r.get('weight') == 'light' or r.get('lane') == 'light':
             continue
-        if r.get('pid') == my_pid:
+        if r.get('pid') == my_pid or r.get('pid') in seen:
             continue
         s, e = r.get('started_at'), r.get('ended_at')
         if not isinstance(s, (int, float)) or not isinstance(e, (int, float)):
             continue
         if s < ended_at and e > started_at:
             labels.append(r.get('label'))
-    for _, h in read_holders(st.heavy):
-        if h.get('token') == my_token or h.get('preflight'):
-            continue
-        s = h.get('started_at')
-        if isinstance(s, (int, float)) and s < ended_at:
-            labels.append(h.get('label'))
     return labels
 
 
