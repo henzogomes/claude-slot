@@ -2,7 +2,9 @@
 
 A queued job of a gone session leaves the queue without running (exit 69, one log record); a running
 one is marked (holder record, `slot status`, log) and keeps running, unless SLOT_ORPHAN=stop. The
-owner is simulated with a `sleep` process started here and killed by its exact PID.
+owner is simulated with a `sleep` process started here and killed by its exact PID. A session moved
+to the background lives on in a `claude daemon run ... --spawned-by {..."pid": <session pid>}`
+process; it is simulated with /bin/sh started under the name `claude` (see start_fake_daemon).
 Run: SLOT_BIN=/path/to/slot python3 -m unittest test_owner_watch"""
 import importlib.machinery, importlib.util, json, os, signal, subprocess, sys, tempfile, time, unittest
 
@@ -62,6 +64,200 @@ def end_owner(p):
     p.wait()
 
 
+def spawned_by(pid, cwd='/work/my project'):
+    return json.dumps({'label': 'claude', 'cwd': cwd, 'pid': pid}, separators=(',', ':'))
+
+
+def start_fake_daemon(base, spawned):
+    """A process whose command line reads `claude daemon run --origin transient --spawned-by <spawned>`
+    on macOS and Linux: /bin/sh, started with argv[0] 'claude', runs the script file named `daemon`
+    in its cwd and keeps its argv. The script sleeps in 1 s steps, so killing the shell by its exact
+    PID leaves at most one `sleep 1` behind for a second."""
+    d = os.path.join(base, 'fake-daemon')
+    if not os.path.isdir(d):
+        os.makedirs(d)
+    with open(os.path.join(d, 'daemon'), 'w') as f:
+        f.write('while :; do sleep 1; done\n')
+    p = subprocess.Popen(['claude', 'daemon', 'run', '--origin', 'transient', '--spawned-by', spawned],
+                         executable='/bin/sh', cwd=d)
+    try:
+        wait_for(lambda: any(x[0] == p.pid for x in m.session_daemons()), timeout=5)
+    except BaseException:
+        end_owner(p)
+        raise
+    return p
+
+
+SAMPLE = '/opt/tools/bin/claude daemon run --origin transient --spawned-by '
+
+
+class DaemonParse(unittest.TestCase):
+    """parse_daemon_command: a command line -> None (not a daemon), the pid --spawned-by names, or
+    DAEMON_UNREADABLE (a daemon whose --spawned-by cannot be read)."""
+    def test_names_a_pid(self):
+        self.assertEqual(m.parse_daemon_command(SAMPLE + spawned_by(4242, '/x')), 4242)
+
+    def test_other_pid(self):
+        self.assertEqual(m.parse_daemon_command(SAMPLE + spawned_by(5151)), 5151)
+
+    def test_cwd_with_spaces_and_more_args(self):
+        self.assertEqual(m.parse_daemon_command(SAMPLE + spawned_by(4242, '/a b/c  d') + ' --verbose'), 4242)
+
+    def test_equals_form_and_bare_name(self):
+        self.assertEqual(m.parse_daemon_command('claude daemon run --spawned-by=' + spawned_by(4242)), 4242)
+
+    def test_path_with_a_space(self):
+        self.assertEqual(m.parse_daemon_command('/Users/me/My Tools/claude daemon run --spawned-by '
+                                                + spawned_by(4242)), 4242)
+
+    def test_malformed_json(self):
+        self.assertEqual(m.parse_daemon_command(SAMPLE + '{"label":"claude","pid":42'), m.DAEMON_UNREADABLE)
+        self.assertEqual(m.parse_daemon_command(SAMPLE + 'not-json'), m.DAEMON_UNREADABLE)
+
+    def test_missing_flag(self):
+        self.assertEqual(m.parse_daemon_command('/opt/tools/bin/claude daemon run --origin transient'),
+                         m.DAEMON_UNREADABLE)
+        self.assertEqual(m.parse_daemon_command('claude daemon run'), m.DAEMON_UNREADABLE)
+
+    def test_no_usable_pid(self):
+        for js in ('{"label":"claude"}', '{"pid":"4242"}', '{"pid":true}', '{"pid":0}', '[4242]'):
+            self.assertEqual(m.parse_daemon_command(SAMPLE + js), m.DAEMON_UNREADABLE, js)
+
+    def test_not_a_daemon(self):
+        for cmd in ('claude bg-pty-host --bg-pty-host /x/y.sock 200 50 -- claude',
+                    '/opt/tools/bin/claude daemon status',
+                    '/opt/tools/bin/claude --resume my-session',
+                    'grep claude daemon run --spawned-by {"pid":4242}',
+                    'sh -c claude daemon run --spawned-by {"pid":4242}',
+                    '/usr/bin/python3 server.py', '', 'claudex daemon run --spawned-by {"pid":4242}'):
+            self.assertIsNone(m.parse_daemon_command(cmd), cmd)
+
+    def test_ps_lines(self):
+        text = ('    1 Mon Dec 14 08:00:00 2026     /sbin/launchd\n'
+                ' 9001 Mon Dec  7 09:15:03 2026     ' + SAMPLE + spawned_by(4242) + '\n'
+                ' 9002 Mon Dec 14 10:00:00 2026     claude daemon run --origin transient\n'
+                ' 9003 Mon Dec 14 10:00:01 2026     claude bg-pty-host --bg-pty-host /x.sock 200 50 -- x\n')
+        self.assertEqual(m.parse_ps_daemons(text), [(9001, 'Mon Dec 7 09:15:03 2026', 4242),
+                                                     (9002, 'Mon Dec 14 10:00:00 2026', m.DAEMON_UNREADABLE)])
+
+    def test_linux_proc_scan(self):
+        root = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
+        def proc(pid, argv, start):
+            d = os.path.join(root, str(pid))
+            os.makedirs(d)
+            with open(os.path.join(d, 'cmdline'), 'wb') as f:
+                f.write(b'\0'.join(a.encode() for a in argv) + (b'\0' if argv else b''))
+            with open(os.path.join(d, 'stat'), 'w') as f:
+                f.write('%d (x) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 1000 50' % (pid, start))
+        proc(9001, ['/opt/tools/bin/claude', 'daemon', 'run', '--origin', 'transient', '--spawned-by',
+                    spawned_by(4242, '/a b')], 555)
+        proc(9002, ['claude', 'daemon', 'run', '--spawned-by', '{broken'], 556)
+        proc(9003, ['sleep', '600'], 557)
+        proc(9004, [], 558)                                         # a zombie: empty cmdline
+        os.makedirs(os.path.join(root, 'self'))
+        self.assertEqual(sorted(m.session_daemons(proc=root, linux=True)),
+                         [(9001, '555', 4242), (9002, '556', m.DAEMON_UNREADABLE)])
+
+    def test_real_scan_sees_a_fake_daemon(self):
+        base = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
+        d = start_fake_daemon(base, spawned_by(4242))
+        try:
+            found = [x for x in m.session_daemons() if x[0] == d.pid]
+            self.assertEqual(len(found), 1, m.session_daemons())
+            self.assertEqual(found[0][2], 4242)
+            self.assertEqual(found[0][1], m.process_identity(d.pid)[1])
+        finally:
+            end_owner(d)
+
+
+class DaemonDecision(unittest.TestCase):
+    """find_session_daemon: where did a session that looks gone go? moved (follow that daemon), none
+    (gone), unknown (count it alive)."""
+    def test_matching_daemon_means_moved(self):
+        scan = lambda: [(9000, 's0', 1111), (9001, 's1', 4242)]
+        self.assertEqual(m.find_session_daemon([4242], scan=scan), ('moved', 9001, 's1'))
+
+    def test_match_wins_over_an_unreadable_one(self):
+        scan = lambda: [(9000, 's0', m.DAEMON_UNREADABLE), (9001, 's1', 4242)]
+        self.assertEqual(m.find_session_daemon([4242], scan=scan), ('moved', 9001, 's1'))
+
+    def test_other_pids_only_means_gone(self):
+        self.assertEqual(m.find_session_daemon([4242], scan=lambda: [(9001, 's1', 5151)])[0], 'none')
+        self.assertEqual(m.find_session_daemon([4242], scan=lambda: [])[0], 'none')
+
+    def test_unreadable_daemon_means_unknown(self):
+        scan = lambda: [(9001, 's1', 5151), (9002, 's2', m.DAEMON_UNREADABLE)]
+        self.assertEqual(m.find_session_daemon([4242], scan=scan)[0], 'unknown')
+
+    def test_matching_daemon_without_start_means_unknown(self):
+        self.assertEqual(m.find_session_daemon([4242], scan=lambda: [(9001, None, 4242)])[0], 'unknown')
+
+    def test_scan_error_means_unknown(self):
+        def boom():
+            raise OSError('ps broke')
+        self.assertEqual(m.find_session_daemon([4242], scan=boom)[0], 'unknown')
+
+    def test_any_of_several_pids(self):
+        self.assertEqual(m.find_session_daemon([4242, 9001], scan=lambda: [(9005, 's5', 9001)]),
+                         ('moved', 9005, 's5'))
+
+    def test_a_daemon_never_follows_itself(self):
+        self.assertEqual(m.find_session_daemon([4242, 9001], scan=lambda: [(9001, 's1', 4242)])[0], 'none')
+
+
+class WatchFollowsDaemon(unittest.TestCase):
+    def setUp(self):
+        self.real = (m.owner_gone, m.find_session_daemon)
+        self.gone = set()
+        self.where = {}
+        m.owner_gone = lambda pid, start, probe=None: pid in self.gone
+        m.find_session_daemon = lambda pids, scan=None: self.where.get(tuple(sorted(set(pids))),
+                                                                     ('none', None, None))
+
+    def tearDown(self):
+        m.owner_gone, m.find_session_daemon = self.real
+
+    def test_owner_gone_with_daemon_is_followed_until_the_daemon_ends(self):
+        w = m.OwnerWatch(4242, 'x', 100.0)
+        moves = []
+        w.on_move = lambda: moves.append((w.moved_to, w.pid))
+        self.assertFalse(w.check(force=True))
+        self.gone.add(4242)
+        self.where[(4242,)] = ('moved', 9001, 'd1')
+        self.assertFalse(w.check(force=True))                 # moved: alive, now watching 9001
+        self.assertEqual((w.pid, w.start, w.owner_pid, w.moved_to), (9001, 'd1', 4242, 9001))
+        self.assertIsNotNone(w.moved_at)
+        self.assertEqual(moves, [(9001, 9001)])
+        self.assertIsNone(w.gone_at)
+        self.assertFalse(w.check(force=True))                 # the daemon lives
+        self.gone.add(9001)
+        self.assertTrue(w.check(force=True))                  # the daemon ended too, none other
+        self.assertIsNotNone(w.gone_at)
+        self.assertEqual(w.owner_pid, 4242)
+
+    def test_owner_gone_with_unreadable_daemon_is_alive(self):
+        w = m.OwnerWatch(4242, 'x', 100.0)
+        self.gone.add(4242)
+        self.where[(4242,)] = ('unknown', None, None)
+        self.assertFalse(w.check(force=True))
+        self.assertEqual((w.pid, w.moved_to, w.gone_at), (4242, None, None))
+        self.where[(4242,)] = ('none', None, None)            # the unreadable daemon ended
+        self.assertTrue(w.check(force=True))
+
+    def test_owner_gone_without_daemon_is_gone(self):
+        w = m.OwnerWatch(4242, 'x', 100.0)
+        self.gone.add(4242)
+        self.assertTrue(w.check(force=True))
+        self.assertIsNone(w.moved_to)
+
+    def test_live_owner_never_scans(self):
+        calls = []
+        m.find_session_daemon = lambda pids, scan=None: calls.append(pids) or ('none', None, None)
+        w = m.OwnerWatch(4242, 'x', 100.0)
+        self.assertFalse(w.check(force=True))
+        self.assertEqual(calls, [])
+
+
 class Units(unittest.TestCase):
     def test_parse_proc_state_start(self):
         text = '4242 (my (odd) prog) S 1 4242 4242 0 -1 4194560 100 0 0 0 7 3 0 0 20 0 1 0 987654 1000 50'
@@ -114,8 +310,10 @@ class Units(unittest.TestCase):
     def test_watch_is_rate_limited_and_sticky(self):
         calls = []
         real = m.owner_gone
+        real_find = m.find_session_daemon
         try:
             m.owner_gone = lambda pid, start, probe=None: calls.append(pid) or len(calls) >= 2
+            m.find_session_daemon = lambda pids, scan=None: ('none', None, None)
             w = m.OwnerWatch(4242, 'x', 100.0)
             self.assertFalse(w.check())             # not due yet: no probe
             self.assertEqual(calls, [])
@@ -128,6 +326,7 @@ class Units(unittest.TestCase):
             self.assertIsNotNone(w.gone_at)
         finally:
             m.owner_gone = real
+            m.find_session_daemon = real_find
 
 
 class OtherUsersPid(unittest.TestCase):
@@ -364,6 +563,106 @@ class Wrapper(unittest.TestCase):
         r = self.log('stale-pid')[0]
         self.assertIsNone(r['owner_pid'])
         self.assertIs(r['owner_gone'], False)
+
+    # A session moved to the background ("Move to background and exit") lives on in a
+    # `claude daemon run --spawned-by {..."pid": <session pid>}` process: follow it.
+
+    def daemon(self, spawned):
+        d = start_fake_daemon(self.base, spawned)
+        self.procs.append(d)
+        return d
+
+    def test_queued_job_follows_the_session_daemon(self):
+        bdir = self.job_dir('blocker')
+        blocker = self.slot_run(['--label', 'blocker'], self.env(), bdir)
+        self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(bdir, 'started'))))
+        owner = start_owner()
+        d = self.job_dir('moved')
+        try:
+            w = self.slot_run(['--label', 'moved-queued'], self.env(CLAUDE_PID=str(owner.pid)),
+                              cmd=['sh', '-c', 'touch "$1/ran"', 'sh', d])
+            self.assertTrue(wait_for(lambda: self.queued('heavy', 'moved-queued')), 'never queued')
+            dmn = self.daemon(spawned_by(owner.pid))
+            end_owner(owner)
+            time.sleep(2.0)                                        # several polls (0.3 s)
+            self.assertIsNone(w.poll(), w.stderr.read().decode() if w.poll() is not None else '')
+            self.assertTrue(self.queued('heavy', 'moved-queued'))
+            self.assertEqual(self.log('moved-queued'), [])
+            # the daemon ends too: now the session is gone
+            end_owner(dmn)
+            rc = w.wait(timeout=20)
+            err = w.stderr.read().decode()
+            self.assertEqual(rc, 69, err)
+            self.assertIn('background', err)
+            r = self.log('moved-queued')[0]
+            self.assertEqual(r['orphan'], 'left_queue')
+            self.assertEqual(r['owner_pid'], owner.pid)
+            self.assertEqual(r['owner_moved_to'], dmn.pid)
+            self.assertIsInstance(r['owner_moved_at'], (int, float))
+            open(os.path.join(bdir, 'go'), 'w').close()
+            self.assertEqual(blocker.wait(timeout=20), 0)
+            self.assertFalse(os.path.exists(os.path.join(d, 'ran')))
+        finally:
+            end_owner(owner)
+
+    def test_running_job_follows_the_session_daemon(self):
+        owner = start_owner()
+        try:
+            d = self.job_dir('job')
+            w = self.slot_run(['--label', 'moved-run'], self.env(CLAUDE_PID=str(owner.pid)), d)
+            self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(d, 'started'))))
+            dmn = self.daemon(spawned_by(owner.pid))
+            end_owner(owner)
+            moved = wait_for(lambda: [h for h in self.holders('heavy') if h.get('owner_moved_to')], timeout=10)
+            self.assertTrue(moved, self.holders('heavy'))
+            h = moved[0]
+            self.assertEqual(h['owner_moved_to'], dmn.pid)
+            self.assertEqual(h['owner_pid'], owner.pid)
+            self.assertIs(h['owner_gone'], False)
+            self.assertIsInstance(h['owner_moved_at'], (int, float))
+            time.sleep(1.0)
+            self.assertIs(self.holders('heavy')[0]['owner_gone'], False)
+            self.assertNotIn('session gone', self.status_text(verbose=False))
+            self.assertIn('SESSION IN BACKGROUND', self.status_text(verbose=True))
+            end_owner(dmn)
+            gone = wait_for(lambda: [h for h in self.holders('heavy') if h.get('owner_gone')], timeout=10)
+            self.assertTrue(gone, self.holders('heavy'))
+            self.assertIsNone(w.poll())                                   # still running
+            open(os.path.join(d, 'go'), 'w').close()
+            self.assertEqual(w.wait(timeout=20), 0, w.stderr.read().decode())
+            r = self.log('moved-run')[0]
+            self.assertEqual(r['orphan'], 'kept')
+            self.assertIs(r['owner_gone'], True)
+            self.assertEqual(r['owner_moved_to'], dmn.pid)
+            log_text = subprocess.run([sys.executable, SLOT, 'log'], env=self.env(), capture_output=True,
+                                      text=True).stdout
+            self.assertIn('session-moved=%d' % dmn.pid, log_text)
+        finally:
+            end_owner(owner)
+
+    def test_unreadable_daemon_keeps_the_job_until_it_ends(self):
+        bdir = self.job_dir('blocker')
+        blocker = self.slot_run(['--label', 'blocker'], self.env(), bdir)
+        self.assertTrue(wait_for(lambda: os.path.exists(os.path.join(bdir, 'started'))))
+        owner = start_owner()
+        try:
+            w = self.slot_run(['--label', 'unsure'], self.env(CLAUDE_PID=str(owner.pid)),
+                              cmd=['true'])
+            self.assertTrue(wait_for(lambda: self.queued('heavy', 'unsure')), 'never queued')
+            dmn = self.daemon('{"label":"claude","pid":')            # a format this slot cannot read
+            end_owner(owner)
+            time.sleep(2.0)
+            self.assertIsNone(w.poll())                               # counted alive: still queued
+            self.assertTrue(self.queued('heavy', 'unsure'))
+            end_owner(dmn)
+            self.assertEqual(w.wait(timeout=20), 69, w.stderr.read().decode())
+            r = self.log('unsure')[0]
+            self.assertEqual(r['orphan'], 'left_queue')
+            self.assertIsNone(r['owner_moved_to'])
+            open(os.path.join(bdir, 'go'), 'w').close()
+            self.assertEqual(blocker.wait(timeout=20), 0)
+        finally:
+            end_owner(owner)
 
 
 if __name__ == '__main__':

@@ -100,7 +100,8 @@ COMMANDS
       running, unregistered_seats, parked (light jobs whose seat is released, see LIGHT LANE
       v4), waiting (why the light head is not running, or null); light holder entries gain
       seat and parked_s; light queue entries gain resume and old_ticket. Holder entries of both
-      lanes (and parked ones) carry owner_pid, owner_gone and owner_gone_at (see SESSION WATCH).
+      lanes (and parked ones) carry owner_pid, owner_gone, owner_gone_at, owner_moved_to and
+      owner_moved_at (see SESSION WATCH).
   slot stats [--since 7d|24h|YYYY-MM-DD] [--session NAME] [--top N] [--json]
       Analyses log.jsonl: waits per lane, per session, per kind of job, and light-lane candidates.
   slot log [--tail N]
@@ -116,7 +117,8 @@ COMMANDS
       (1 or 2), gate_wait_s (seconds the ticket waited for the light gate WITHOUT a seat),
       seat_released (true when the job gave its seat up while a child waited on slot),
       released_n, parked_s. SESSION WATCH adds: owner_pid (the watched session process, null
-      when not watched), owner_gone (true when it was seen gone), owner_gone_at and orphan
+      when not watched), owner_gone (true when it was seen gone), owner_gone_at, owner_moved_to
+      (pid of the background daemon the session moved into, else null), owner_moved_at and orphan
       (null, or what happened because the session was gone: left_queue = never run, exit 69,
       started_at and run_s null; kept = ran to the end; stopped = stopped by SLOT_ORPHAN=stop).
 
@@ -314,6 +316,17 @@ SESSION WATCH (the session that started the job)
   SLOT_OWNER_WATCH=0: no watching, exactly as before. A session that ends normally signals its
   commands (see SIGNALS); the watch covers a session killed with SIGKILL or that crashed, whose
   wrappers would otherwise go on as orphans.
+  Moved to the background: `/exit` with a background task running offers "Move to background
+  and exit". The session's process then exits, but the session goes on inside a
+  `claude daemon run ... --spawned-by {..."pid": <session pid>}` process, and its jobs are meant
+  to go on. So when the session's process looks gone, slot looks once for such a daemon (macOS:
+  one `ps` call; Linux: /proc/*/cmdline) and, when one names the session, watches that daemon
+  (its pid and start time) instead: the job stays owned until the daemon is gone too. The holder
+  record and the log record get owner_moved_to (the daemon's pid) and owner_moved_at; `slot
+  status` marks the row `session in background` (verbose: SESSION IN BACKGROUND). Fail safe:
+  a `claude daemon run` whose --spawned-by is missing or cannot be read, or any error in the
+  scan, counts the session as alive (checked again at the next poll); the session counts as
+  gone only when every daemon's --spawned-by was read and none names it.
     queued   the wrapper leaves the queue WITHOUT running the command, writes one log record
              (owner_gone: true, orphan: left_queue, exit 69) and exits 69.
     running  default: the job keeps running; its holder record gets owner_gone_at, `slot status`
@@ -1019,6 +1032,119 @@ def process_identity(pid, proc='/proc'):
         return parts[0], ' '.join(parts[1].split())
     except Exception:
         return None
+
+
+DAEMON_UNREADABLE = 'unreadable'     # a `claude daemon run` process whose --spawned-by cannot be read
+SPAWNED_BY_RE = re.compile(r'(?:^|\s)--spawned-by(?:=|\s+)')
+
+
+def parse_daemon_command(command):
+    """One process's command line (argv joined by spaces, as `ps -o command=` prints it) -> None when
+    it is not a `claude daemon run` process; the pid (int) its --spawned-by JSON names; or
+    DAEMON_UNREADABLE when it is one but --spawned-by is missing or cannot be read (an unknown
+    format: the caller then counts the session as alive). Never raises.
+    A Claude Code session moved to the background ("Move to background and exit") goes on inside
+    `claude daemon run --origin transient --spawned-by {"label":...,"cwd":...,"pid":<session pid>}`.
+    The executable is matched by its name `claude` (any folder, even one with a space), followed by
+    `daemon run`; `sh -c claude ...` or `grep claude ...` are not daemons."""
+    try:
+        toks = command.split()
+        at = None
+        for i, t in enumerate(toks):
+            if t.startswith('-'):
+                break
+            if os.path.basename(t) == 'claude':
+                if i == 0 or toks[0].startswith('/'):
+                    at = i
+                break
+        if at is None or toks[at + 1:at + 3] != ['daemon', 'run']:
+            return None
+    except Exception:
+        return None
+    try:
+        mt = SPAWNED_BY_RE.search(command)
+        if not mt:
+            return DAEMON_UNREADABLE
+        data, _ = json.JSONDecoder().raw_decode(command[mt.end():])
+        pid = data.get('pid') if isinstance(data, dict) else None
+        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 1:
+            return pid
+        return DAEMON_UNREADABLE
+    except Exception:
+        return DAEMON_UNREADABLE
+
+
+def parse_ps_daemons(text):
+    """`ps -axww -o pid=,lstart=,command=` text (LC_ALL=C) -> [(pid, start, spawned)] for the
+    `claude daemon run` processes; start in process_identity's format, spawned as
+    parse_daemon_command returns it."""
+    out = []
+    for line in text.splitlines():
+        parts = line.split(None, 6)
+        if len(parts) < 7 or not parts[0].isdigit():
+            continue
+        spawned = parse_daemon_command(parts[6])
+        if spawned is not None:
+            out.append((int(parts[0]), ' '.join(parts[1:6]), spawned))
+    return out
+
+
+def session_daemons(proc='/proc', linux=None):
+    """[(pid, start, spawned)] for every `claude daemon run` process (see parse_daemon_command).
+    start = the start time in process_identity's format, None when unreadable. Linux: every
+    /proc/<pid>/cmdline (NUL-separated argv); macOS: one `ps` call. Raises when the process list
+    itself cannot be read (the caller counts that as alive)."""
+    linux = IS_LINUX if linux is None else linux
+    if not linux:
+        res = subprocess.run(['ps', '-axww', '-o', 'pid=,lstart=,command='], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, universal_newlines=True, timeout=5,
+                             env=dict(os.environ, LC_ALL='C'))
+        if res.returncode != 0 or not res.stdout.strip():
+            raise OSError('ps failed (exit %s)' % res.returncode)
+        return parse_ps_daemons(res.stdout)
+    out = []
+    for name in os.listdir(proc):
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, name, 'cmdline'), 'rb') as f:
+                raw = f.read()
+        except OSError:
+            continue                  # ended meanwhile
+        if b'daemon' not in raw:
+            continue
+        argv = [a.decode('utf-8', 'replace') for a in raw.split(b'\0') if a]
+        spawned = parse_daemon_command(' '.join(argv))
+        if spawned is None:
+            continue
+        try:
+            state, start = parse_proc_state_start(_read_text(os.path.join(proc, name, 'stat')))
+        except Exception:
+            state = start = None
+        out.append((int(name), start if state and not state.startswith('Z') else None, spawned))
+    return out
+
+
+def find_session_daemon(pids, scan=None):
+    """Where did a session that looks gone go? pids = the session's pid (and the daemon watched so
+    far, if any). -> ('moved', daemon pid, its start) when a live `claude daemon run` names one of
+    them in --spawned-by (the session moved to the background); ('none', None, None) only when
+    every daemon's --spawned-by was read and none names them; ('unknown', None, None) on any doubt
+    (an unreadable --spawned-by, a daemon whose start time cannot be read, any error), which the
+    caller counts as alive. Never raises."""
+    try:
+        want = set(int(p) for p in pids if p)
+        unsure = False
+        for dpid, dstart, spawned in (scan or session_daemons)():
+            if not isinstance(spawned, int):
+                unsure = True
+            elif spawned in want and dpid not in want:
+                if dstart:
+                    return ('moved', dpid, dstart)
+                unsure = True
+        return ('unknown', None, None) if unsure else ('none', None, None)
+    except Exception:
+        return ('unknown', None, None)
 
 
 def parse_cpu_stat_usec(text):
@@ -2508,14 +2634,24 @@ def owner_gone(pid, start, probe=None):
 
 class OwnerWatch(object):
     """Rate-limited owner check: at most one probe every `poll` seconds unless forced. Once gone,
-    stays gone (gone_at = when it was seen)."""
+    stays gone (gone_at = when it was seen).
+    When the watched process looks gone, the `claude daemon run` processes are scanned once (see
+    find_session_daemon): a daemon that names the session moved it to the background, and from then
+    on that daemon is watched (pid/start switch, moved_to/moved_at are set, on_move() is called). A
+    doubtful scan counts as alive and is repeated at the next check. owner_pid/owner_start stay the
+    session's own."""
 
     def __init__(self, pid, start, poll):
-        self.pid = pid
+        self.owner_pid = pid
+        self.owner_start = start
+        self.pid = pid                    # the process watched now: the session, or its daemon
         self.start = start
         self.poll = poll
         self.last = time.monotonic()      # the identity was read just now
         self.gone_at = None
+        self.moved_to = None              # pid of the daemon the session moved into
+        self.moved_at = None
+        self.on_move = None
 
     def check(self, force=False):
         if self.gone_at is not None:
@@ -2526,8 +2662,18 @@ class OwnerWatch(object):
         self.last = now
         try:
             if owner_gone(self.pid, self.start):
-                self.gone_at = time.time()
-                return True
+                where = find_session_daemon((self.owner_pid, self.pid))
+                if where[0] == 'moved':
+                    self.pid, self.start = where[1], where[2]
+                    self.moved_to, self.moved_at = where[1], time.time()
+                    if self.on_move:
+                        try:
+                            self.on_move()
+                        except Exception:
+                            pass
+                elif where[0] == 'none':
+                    self.gone_at = time.time()
+                    return True
         except Exception:
             pass
         return False
@@ -3074,6 +3220,37 @@ def cmd_run(args):
     park = None          # v4: our park request on an ancestor light holder (fd, path, label)
     job = None           # v4: light run-phase state shared with the Parker
     parker = None
+
+    def owner_text():
+        if watch.moved_to:
+            return 'pid %d, then its background daemon pid %d' % (watch.owner_pid, watch.moved_to)
+        return 'pid %d' % watch.owner_pid
+
+    def holder_update(fields):
+        """Write fields into this job's live holder record (seated or parked). Never raises."""
+        try:
+            if job is not None:
+                job['holder'].update(fields)
+                path = parked_path(st, token) if (parker and parker.parked) else job['seat'].holderpath
+            elif holder is not None:
+                holder.update(fields)
+                path = seat.holderpath
+            else:
+                return                   # still queued: the holder record is written with them
+            h = read_json(path)
+            if isinstance(h, dict) and h.get('token') == token:
+                h.update(fields)
+                atomic_write_json(path, h)
+        except Exception:
+            pass
+
+    def note_owner_moved():
+        say("the session that started '%s' (pid %d) moved to the background: following its daemon "
+            "(pid %d)" % (label, watch.owner_pid, watch.moved_to))
+        holder_update({'owner_moved_to': watch.moved_to, 'owner_moved_at': round(watch.moved_at, 3)})
+
+    if watch is not None:
+        watch.on_move = note_owner_moved
     try:
         try:
             st.ensure()
@@ -3083,7 +3260,8 @@ def cmd_run(args):
                 'queued_at': queued_at, 'est': args.est, 'weight': weight, 'urgent': urgent,
                 'uses': uses, 'uses_src': uses_src, 'v': SLOT_VERSION, 'pred_s': pred_s,
                 'weight_src': weight_src, 'queued_mono': queued_mono,
-                'owner_pid': watch.pid if watch else None, 'owner_start': watch.start if watch else None})
+                'owner_pid': watch.owner_pid if watch else None,
+                'owner_start': watch.owner_start if watch else None})
 
             def new_holder(seat_n):
                 return {'token': uuid.uuid4().hex, 'pid': os.getpid(), 'label': label,
@@ -3091,8 +3269,10 @@ def cmd_run(args):
                         'started_at': time.time(), 'preflight': True, 'queued_at': queued_at,
                         'weight': weight, 'urgent': urgent, 'lane': lane.name,
                         'uses': uses, 'uses_src': uses_src, 'seat': seat_n, 'v': SLOT_VERSION,
-                        'owner_pid': watch.pid if watch else None,
-                        'owner_start': watch.start if watch else None}
+                        'owner_pid': watch.owner_pid if watch else None,
+                        'owner_start': watch.owner_start if watch else None,
+                        'owner_moved_to': watch.moved_to if watch else None,
+                        'owner_moved_at': round(watch.moved_at, 3) if watch and watch.moved_at else None}
 
             def drop_ticket():
                 nonlocal ticket_path, ticket_fd
@@ -3167,8 +3347,8 @@ def cmd_run(args):
         except OwnerGone:
             orphan = 'left_queue'
             now = time.time()
-            say("the session that started '%s' (pid %d) is gone: left the queue, the command was NOT "
-                "run (exit %d)" % (label, watch.pid, EXIT_OWNER_GONE))
+            say("the session that started '%s' (%s) is gone: left the queue, the command was NOT "
+                "run (exit %d)" % (label, owner_text(), EXIT_OWNER_GONE))
             try:
                 append_log(st, {
                     'ts': datetime.now().astimezone().isoformat(timespec='seconds'),
@@ -3179,8 +3359,10 @@ def cmd_run(args):
                     'lane': lane.name, 'overrun': False, 'v': SLOT_VERSION, 'uses': uses,
                     'uses_src': uses_src, 'weight_src': weight_src, 'pred_s': pred_s,
                     'wait_asleep_s': round(awake_since(queued_at, queued_mono)[1], 1),
-                    'session': own_session(), 'owner_pid': watch.pid, 'owner_gone': True,
-                    'owner_gone_at': round(watch.gone_at or now, 3), 'orphan': orphan})
+                    'session': own_session(), 'owner_pid': watch.owner_pid, 'owner_gone': True,
+                    'owner_gone_at': round(watch.gone_at or now, 3), 'orphan': orphan,
+                    'owner_moved_to': watch.moved_to,
+                    'owner_moved_at': round(watch.moved_at, 3) if watch.moved_at else None})
             except OSError:
                 pass
             return EXIT_OWNER_GONE
@@ -3233,30 +3415,17 @@ def cmd_run(args):
             nonlocal orphan
             stop = (os.environ.get('SLOT_ORPHAN') or '').strip().lower() == 'stop'
             orphan = 'stopped' if stop else 'kept'
-            gone_at = round(watch.gone_at or time.time(), 3)
-            try:
-                if job is not None:
-                    job['holder']['owner_gone_at'] = gone_at
-                    path = parked_path(st, token) if (parker and parker.parked) else job['seat'].holderpath
-                else:
-                    holder['owner_gone_at'] = gone_at
-                    path = seat.holderpath
-                h = read_json(path)
-                if isinstance(h, dict) and h.get('token') == token:
-                    h['owner_gone_at'] = gone_at
-                    atomic_write_json(path, h)
-            except Exception:
-                pass
+            holder_update({'owner_gone_at': round(watch.gone_at or time.time(), 3)})
             if stop:
-                say("the session that started '%s' (pid %d) is gone: stopping the job (SLOT_ORPHAN=stop)"
-                    % (label, watch.pid))
+                say("the session that started '%s' (%s) is gone: stopping the job (SLOT_ORPHAN=stop)"
+                    % (label, owner_text()))
                 if CTL.child_pgid:
                     try:
                         os.killpg(CTL.child_pgid, signal.SIGTERM)
                     except OSError:
                         pass
             else:
-                say("the session that started '%s' (pid %d) is gone: the job keeps running" % (label, watch.pid))
+                say("the session that started '%s' (%s) is gone: the job keeps running" % (label, owner_text()))
 
         if lane.light:
             # v4: while the child runs, release the seat when a descendant queues on slot
@@ -3319,9 +3488,11 @@ def cmd_run(args):
                 'kept_awake': kept_awake,
                 'meter': meter.summary() if meter else None,
                 'session': own_session(),
-                'owner_pid': watch.pid if watch else None,
+                'owner_pid': watch.owner_pid if watch else None,
                 'owner_gone': bool(watch and watch.gone_at),
                 'owner_gone_at': round(watch.gone_at, 3) if watch and watch.gone_at else None,
+                'owner_moved_to': watch.moved_to if watch else None,
+                'owner_moved_at': round(watch.moved_at, 3) if watch and watch.moved_at else None,
                 'orphan': orphan}
             if lane.light:
                 rec.update({'light_seat': first_seat, 'light_max': meta.get('light_max'),
@@ -3405,7 +3576,8 @@ def holder_view(lane, seat, h, now):
         'started_past_foreign': h.get('started_past_foreign'),
         'waiting_on': h.get('waiting_on'),
         'owner_pid': h.get('owner_pid'), 'owner_gone': bool(h.get('owner_gone_at')),
-        'owner_gone_at': h.get('owner_gone_at')}
+        'owner_gone_at': h.get('owner_gone_at'), 'owner_moved_to': h.get('owner_moved_to'),
+        'owner_moved_at': h.get('owner_moved_at')}
     if not lane.light:
         view.update({'uses': 'host' if h.get('uses') == 'host' else 'containers',
                      'uses_src': h.get('uses_src') or ('v2' if 'uses' not in h else None),
@@ -3608,9 +3780,16 @@ def print_holder(lane, h, data, prefix, name):
         print('        STARTED PAST FOREIGN: process %s still ran after %s (%s)' % (
             spf.get('pid'), fmt_dur(spf.get('waited_s') or 0), (spf.get('cmd') or '?')[:140]))
     if h.get('owner_gone'):
-        print('        SESSION GONE: the session that started it (pid %s) ended %s ago; the job '
+        print('        SESSION GONE: the session that started it (pid %s%s) ended %s ago; the job '
               'keeps running (SLOT_ORPHAN=stop stops such jobs)' % (
-                  h.get('owner_pid'), fmt_dur(max(0, time.time() - (h.get('owner_gone_at') or time.time())))))
+                  h.get('owner_pid'),
+                  ', then its background daemon pid %s' % h['owner_moved_to'] if h.get('owner_moved_to') else '',
+                  fmt_dur(max(0, time.time() - (h.get('owner_gone_at') or time.time())))))
+    elif h.get('owner_moved_to'):
+        print('        SESSION IN BACKGROUND: the session that started it (pid %s) moved to the background '
+              '%s ago; slot now watches its daemon (pid %s)' % (
+                  h.get('owner_pid'), fmt_dur(max(0, time.time() - (h.get('owner_moved_at') or time.time()))),
+                  h['owner_moved_to']))
     if lane == 'heavy' and h.get('overdue'):
         print('        OVERDUE: running %s, over SLOT_OVERDUE_SECONDS=%d (nothing is killed)' % (
             fmt_dur(h['age_s']), env_num('SLOT_OVERDUE_SECONDS', 5400.0, int)))
@@ -3633,7 +3812,8 @@ def print_lane(lane, data, prefix):
             prefix, tag(p.get('session')), p['label'], p['pid'],
             p.get('seat_was'), fmt_dur(p['parked_for_s']),
             ', '.join("'%s'" % x for x in p.get('parked_by') or []) or 'a child',
-            ' [SESSION GONE]' if p.get('owner_gone') else ''))
+            ' [SESSION GONE]' if p.get('owner_gone') else
+            (' [SESSION IN BACKGROUND]' if p.get('owner_moved_to') else '')))
     if not hs and not data.get('unregistered_seats'):
         print('%sholder: none (idle)' % prefix)
     if data['queue']:
@@ -3790,6 +3970,8 @@ def print_readable(data):
                     marks.append(('idle? no CPU for %s' % short_dur(mt['idle_s']), '93'))
             if h.get('owner_gone'):
                 marks.insert(0, ('session gone', '1;91'))
+            elif h.get('owner_moved_to'):
+                marks.insert(0, ('session in background', '2'))
             if h.get('urgent'):
                 marks.append(('URGENT', '1;91'))
             if lane == 'heavy' and h.get('overdue'):
@@ -4217,6 +4399,8 @@ def cmd_log(args):
             tags.append('past-foreign=%s' % (r['started_past_foreign'] or {}).get('pid'))
         if r.get('light_parent'):
             tags.append('freed-light-seat-of=%s' % r.get('light_parent'))
+        if r.get('owner_moved_to'):
+            tags.append('session-moved=%s' % r['owner_moved_to'])
         if r.get('owner_gone'):
             tags.append('session-gone=%s' % (r.get('orphan') or '?'))
         print("%s exit=%s wait %s run %s [%s] '%s' cwd %s :: %s" % (

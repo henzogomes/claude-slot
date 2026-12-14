@@ -179,6 +179,15 @@ is killed with `kill -9` or crashes does not, so slot checks the session itself,
 | running | By default it keeps running. `slot status` marks the row `session gone` (`owner_gone` in `--json`), and its log record gets `owner_gone: true`, `orphan: "kept"`. |
 | running, `SLOT_ORPHAN=stop` | The job is stopped as if its wrapper got SIGTERM (its process group gets SIGTERM, the seat is freed), logged with `orphan: "stopped"`. |
 
+**Move to background and exit.** With a background task running, `/exit` offers to move the
+session to the background. Its process then exits, but the session goes on inside a
+`claude daemon run ... --spawned-by {..."pid": <session pid>}` process, and its jobs are meant to
+keep going. So when the session's process looks gone, slot looks for a daemon that names it and,
+when it finds one, watches that daemon instead: the job stays owned (`slot status` shows
+`session in background`, the records get `owner_moved_to` with the daemon's pid) until the daemon
+is gone too. A daemon whose `--spawned-by` slot cannot read counts as "alive", so a changed format
+never drops a job.
+
 Set `SLOT_ORPHAN` like `SLOT_GUARD`, in the `env` block of your Claude Code settings. Without
 `CLAUDE_PID` (a terminal outside Claude Code) nothing is watched, and `SLOT_OWNER_WATCH=0` turns
 the watch off. Any error in the check counts as "alive". A session that is alive but stuck cannot be
