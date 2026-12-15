@@ -309,7 +309,7 @@ class Hook(unittest.TestCase):
 
     def test_bad_config_warns_and_uses_the_defaults(self):
         a = self.owner('a')
-        self.write_rules({'browser_lock': {'max_wait': 'soon'}})
+        self.write_rules({'browser_lock': {'max_wait': 'soon', 'max_hold': 10}})
         r, out = self.hook('PreToolUse', NAV, self.env(a))
         self.assertIn('rules file %s ignored' % self.rules, out['systemMessage'])
         self.assertIn('default browser-lock settings', out['systemMessage'])
@@ -317,6 +317,63 @@ class Hook(unittest.TestCase):
         self.assertEqual(self.holder()['owner_pid'], a.pid)
         r, out = self.hook('PreToolUse', CLICK, self.env(a))           # renewals stay quiet
         self.assertIsNone(out)
+
+    def test_max_hold_sets_the_lease_expiry(self):
+        a = self.owner('a')
+        self.write_rules({'browser_lock': {'max_hold': 300}})
+        r, out = self.hook('PreToolUse', NAV, self.env(a))
+        self.assertIn('5m after the last browser call', out['hookSpecificOutput']['additionalContext'])
+        h = self.holder()
+        self.assertEqual(h['max_hold'], 300.0)
+        self.assertAlmostEqual(h['expires_at'] - h['acquired_at'], 300.0, delta=5)
+        time.sleep(1.1)
+        self.hook('PreToolUse', CLICK, self.env(a))                     # a renewal moves the expiry
+        h2 = self.holder()
+        self.assertAlmostEqual(h2['expires_at'] - time.time(), 300.0, delta=5)
+        self.assertGreater(h2['expires_at'], h['expires_at'])
+
+    def test_max_hold_defaults_to_the_lease_default(self):
+        a = self.owner('a')
+        self.hook('PreToolUse', NAV, self.env(a))
+        self.assertEqual(self.holder()['max_hold'], 7200.0)
+        self.hook('PostToolUse', CLOSE, self.env(a))
+        self.hook('PreToolUse', NAV, self.env(a, SLOT_LOCK_MAX_HOLD='900'))
+        self.assertEqual(self.holder()['max_hold'], 900.0)
+
+    def fake_slot(self):
+        """A stand-in for bin/slot that only leaves a marker when it is loaded."""
+        marker = os.path.join(self.base, 'slot-loaded')
+        path = os.path.join(self.base, 'fake-slot')
+        with open(path, 'w') as f:
+            f.write('open(%r, "w").close()\nraise RuntimeError("fake slot")\n' % marker)
+        return path, marker
+
+    def test_fast_path_skips_bin_slot_for_other_tools(self):
+        a = self.owner('a')
+        path, marker = self.fake_slot()
+        for rules in (None, {'uses': {'host': ['x']}}):
+            if rules is not None:
+                self.write_rules(rules)
+            for event in ('PreToolUse', 'PostToolUse'):
+                r, out = self.hook(event, 'mcp__github__list_issues', self.env(a), slot_arg=path)
+                self.assertEqual((out, r.stderr), (None, ''))
+                self.assertFalse(os.path.exists(marker), (rules, event))
+        r, out = self.hook('PreToolUse', 'mcp__github__list_issues', self.env(a),
+                           slot_arg=os.path.join(self.base, 'no-slot'))
+        self.assertEqual((out, r.stderr), (None, ''))
+
+    def test_slot_is_loaded_when_the_rules_need_it(self):
+        a = self.owner('a')
+        path, marker = self.fake_slot()
+        r, out = self.hook('PreToolUse', NAV, self.env(a), slot_arg=path)   # a `__browser_` name
+        self.assertTrue(os.path.exists(marker))
+        self.assertIn('goes ahead without it', out['systemMessage'])
+        for rules in ({'browser_lock': {'tools': ['^mcp__chrome__']}}, '{not json', '[]'):
+            os.unlink(marker)
+            self.write_rules(rules)
+            r, out = self.hook('PreToolUse', 'mcp__chrome__navigate_page', self.env(a), slot_arg=path)
+            self.assertTrue(os.path.exists(marker), rules)
+            self.assertIsNone(out)            # a non-`__browser_` name that fails to load stays silent
 
     def test_hook_cost_for_other_mcp_tools(self):
         a = self.owner('a')
@@ -350,7 +407,8 @@ class Rules(unittest.TestCase):
     def test_defaults(self):
         d = m.BROWSER_LOCK_DEFAULT
         self.assertTrue(d['enabled'])
-        self.assertEqual((d['lock'], d['max_wait'], d['close']), ('browser', 600.0, (r'__browser_close$',)))
+        self.assertEqual((d['lock'], d['max_wait'], d['close'], d['max_hold']),
+                         ('browser', 600.0, (r'__browser_close$',), None))
         hooks = [NAV, CLICK, CLOSE, 'mcp__plugin_x_devtools__browser_take_screenshot']
         others = ['mcp__github__create_issue', 'browser_navigate', 'mcp__browser__navigate', 'Bash',
                   'mcp____browser_x', 'mcp__x__browser_']
@@ -367,16 +425,21 @@ class Rules(unittest.TestCase):
         cfg, err, _ = self.load({'browser_lock': False})
         self.assertFalse(cfg['enabled'])
         cfg, err, _ = self.load({'browser_lock': {'_note': 'x', 'lock': 'pw', 'max_wait': 0, 'tools': ['a', 'b'],
-                                                  'close': ['c$']}})
+                                                  'close': ['c$'], 'max_hold': 60}})
         self.assertEqual(err, None)
-        self.assertEqual((cfg['lock'], cfg['max_wait'], cfg['tools'], cfg['close'], cfg['enabled']),
-                         ('pw', 0.0, ('a', 'b'), ('c$',), True))
+        self.assertEqual((cfg['lock'], cfg['max_wait'], cfg['tools'], cfg['close'], cfg['enabled'], cfg['max_hold']),
+                         ('pw', 0.0, ('a', 'b'), ('c$',), True, 60.0))
+        cfg, err, _ = self.load({'browser_lock': {'max_hold': 86400}})
+        self.assertEqual((cfg['max_hold'], err), (86400.0, None))
 
     def test_bad_values_ignore_the_file_with_one_warning(self):
         for bad in ({'browser_lock': 'off'}, {'browser_lock': {'max_wait': 601}}, {'browser_lock': {'max_wait': -1}},
                     {'browser_lock': {'max_wait': True}}, {'browser_lock': {'lock': 'Browser'}},
                     {'browser_lock': {'tools': 'mcp__'}}, {'browser_lock': {'tools': ['(']}},
-                    {'browser_lock': {'close': []}}, {'browser_lock': {'colour': 1}}, {'browser_lok': False}):
+                    {'browser_lock': {'close': []}}, {'browser_lock': {'colour': 1}}, {'browser_lok': False},
+                    {'browser_lock': {'max_hold': 59}}, {'browser_lock': {'max_hold': 86401}},
+                    {'browser_lock': {'max_hold': True}}, {'browser_lock': {'max_hold': '2h'}},
+                    {'browser_lock': {'max_hold': None}}):
             m._rules_warned.clear()
             cfg, err, said = self.load(bad)
             self.assertEqual(cfg, m.BROWSER_LOCK_DEFAULT, bad)

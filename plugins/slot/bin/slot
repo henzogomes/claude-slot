@@ -292,8 +292,10 @@ RULES FILE
               for their session (see the README, "Browser lock"). false = off; an object sets
               any of "tools" (regular expressions searched in the tool name; default
               ["^mcp__.+__browser_[A-Za-z0-9_]+$"]), "close" (the tools that release it; default
-              ["__browser_close$"]), "lock" (default "browser") and "max_wait" (seconds a call
-              waits for the lock before it is denied, 0-600, default 600).
+              ["__browser_close$"]), "lock" (default "browser"), "max_wait" (seconds a call
+              waits for the lock before it is denied, 0-600, default 600) and "max_hold" (the
+              lease's max hold, 60-86400 s, default SLOT_LOCK_MAX_HOLD, else 7200; every browser
+              call renews the lease, so it acts as an idle timeout).
 
 STATE LAYOUT (<state dir>, default ~/.claude/state/slot)
   heavy lane seat 1 (unchanged since v1): queue/, holder.lock, holder.json
@@ -3210,9 +3212,12 @@ def append_log(st, rec):
 
 # The plugin's browser-lock hook (scripts/browser-lock): which MCP tools drive a browser, which one
 # closes it, the lock they take and how long a call waits for it. `"browser_lock": false` = off.
+# max_hold None = the lease default (SLOT_LOCK_MAX_HOLD, else 7200 s).
 BROWSER_LOCK_DEFAULT = {'enabled': True, 'tools': (r'^mcp__.+__browser_[A-Za-z0-9_]+$',),
-                        'close': (r'__browser_close$',), 'lock': 'browser', 'max_wait': 600.0}
+                        'close': (r'__browser_close$',), 'lock': 'browser', 'max_wait': 600.0,
+                        'max_hold': None}
 BROWSER_LOCK_MAX_WAIT = 600.0          # the hook's own timeout (hooks.json) is 660 s
+BROWSER_LOCK_MAX_HOLD = (60.0, 86400.0)
 RULES_EMPTY = {'uses': {'host': (), 'containers': ()}, 'auto_light': (), 'refuse': (),
                'browser_lock': BROWSER_LOCK_DEFAULT}
 _rules_cache = {}
@@ -3246,15 +3251,16 @@ def _rule_patterns(v, where):
 
 def parse_browser_lock(v):
     """The `browser_lock` rule: false (off), true (the defaults) or an object with any of tools,
-    close (lists of regular expressions, searched in the tool name), lock (a lock name) and
-    max_wait (seconds, 0-600). Raises ValueError."""
+    close (lists of regular expressions, searched in the tool name), lock (a lock name), max_wait
+    (seconds, 0-600) and max_hold (seconds, 60-86400). Raises ValueError."""
     if v is False:
         return dict(BROWSER_LOCK_DEFAULT, enabled=False)
     if v is True:
         return BROWSER_LOCK_DEFAULT
     if not isinstance(v, dict):
         raise ValueError('"browser_lock" must be false, true or an object')
-    bad = [k for k in v if k not in ('tools', 'close', 'lock', 'max_wait') and not k.startswith(('_', '$'))]
+    bad = [k for k in v if k not in ('tools', 'close', 'lock', 'max_wait', 'max_hold')
+           and not k.startswith(('_', '$'))]
     if bad:
         raise ValueError('unknown key %r in "browser_lock"' % bad[0])
     out = dict(BROWSER_LOCK_DEFAULT)
@@ -3271,6 +3277,12 @@ def parse_browser_lock(v):
             raise ValueError('"browser_lock.max_wait" must be a number of seconds from 0 to %d'
                              % BROWSER_LOCK_MAX_WAIT)
         out['max_wait'] = float(w)
+    if 'max_hold' in v:
+        w = v['max_hold']
+        lo, hi = BROWSER_LOCK_MAX_HOLD
+        if isinstance(w, bool) or not isinstance(w, (int, float)) or not lo <= w <= hi:
+            raise ValueError('"browser_lock.max_hold" must be a number of seconds from %d to %d' % (lo, hi))
+        out['max_hold'] = float(w)
     return out
 
 

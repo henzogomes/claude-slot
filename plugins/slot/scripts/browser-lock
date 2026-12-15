@@ -3,12 +3,15 @@
 browser, so two sessions never open the same browser profile at once.
 
 Claude Code sends the hook input as JSON on stdin (`hook_event_name`, `tool_name`, `session_id`,
-`cwd`). The hook sees every MCP tool call; a tool that is not a browser tool leaves at once, with
-no output. For a browser tool (by default an MCP tool named `mcp__<server>__browser_<action>`):
+`cwd`). The hook sees every MCP tool call; a tool that is not a browser tool leaves with no output.
+The fast path: a tool name without `__browser_` while the rules file has no `browser_lock` key
+leaves before bin/slot is even loaded (the default patterns cannot match it). Otherwise bin/slot's
+rules decide. For a browser tool (by default an MCP tool named `mcp__<server>__browser_<action>`):
 
   PreToolUse, any browser tool but the close tool
-      `slot lock acquire browser --max-wait 600` for the calling session. Holding it already: the
-      lease is renewed at once (every browser call renews it, so long work keeps it). Taken now:
+      `slot lock acquire browser --max-wait 600` for the calling session (--max-hold from the
+      rules file's max_hold, else slot's lease default). Holding it already: the lease is renewed
+      at once (every browser call renews it, so long work keeps it). Taken now:
       the model gets a note to call the close tool when done. Not taken within the wait: the tool
       call is denied, naming the holder.
   PostToolUse, the close tool
@@ -49,6 +52,29 @@ def load_slot(path):
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
+
+
+def rules_have_browser_lock():
+    """Whether the slot rules file has a `browser_lock` key, read without loading bin/slot (same
+    path as slot: $SLOT_RULES, else ${XDG_CONFIG_HOME:-~/.config}/slot/rules.json). False when the
+    file is missing or unreadable; None when it does not parse as a JSON object (then bin/slot
+    reads it and warns as usual)."""
+    path = os.environ.get('SLOT_RULES')
+    if path:
+        path = os.path.expanduser(path)
+    else:
+        base = os.environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
+        path = os.path.join(base, 'slot', 'rules.json')
+    try:
+        with open(path) as f:
+            text = f.read()
+    except (OSError, ValueError):
+        return False
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return None
+    return ('browser_lock' in obj) if isinstance(obj, dict) else None
 
 
 def matches(patterns, name):
@@ -120,7 +146,7 @@ def acquire(slot, cfg, data, tool, problem):
     server = tool.split('__')[1] if tool.count('__') >= 2 else tool
     started = time.time()
     code, said = run_lock(slot, lock_cmd='acquire', name=lock, max_wait=cfg['max_wait'],
-                          label='%s: browser tools (%s)' % (project, server))
+                          max_hold=cfg.get('max_hold'), label='%s: browser tools (%s)' % (project, server))
     waited = time.time() - started
     if code == 0:
         if "' acquired:" not in said:
@@ -132,7 +158,8 @@ def acquire(slot, cfg, data, tool, problem):
                 "or %s after the last browser call)." % (
                     lock, (' (waited %s for it)' % slot.fmt_dur(waited)) if waited >= 2 else '',
                     close or "the browser's close tool",
-                    slot.fmt_dur(slot.env_num('SLOT_LOCK_MAX_HOLD', slot.LOCK_MAX_HOLD_DEFAULT))))
+                    slot.fmt_dur(cfg.get('max_hold') or
+                                 slot.env_num('SLOT_LOCK_MAX_HOLD', slot.LOCK_MAX_HOLD_DEFAULT))))
         # A malformed rules file is reported each time the lock is taken, not on every call.
         warn = ('slot browser lock: %s; using the default browser-lock settings.' % problem) if problem else None
         return pre_output(note, warn)
@@ -170,6 +197,8 @@ def main(argv, ctx):
     if event not in ('PreToolUse', 'PostToolUse') or not isinstance(tool, str) or not tool.startswith('mcp__'):
         return None
     ctx.update(event=event, tool=tool)
+    if '__browser_' not in tool and rules_have_browser_lock() is False:
+        return None                                  # the default patterns cannot match: skip bin/slot
     path = argv[1] if len(argv) > 1 else os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'slot')
     with contextlib.redirect_stderr(io.StringIO()):
