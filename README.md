@@ -205,9 +205,10 @@ Set it for every session in the `env` block of your Claude Code settings, for ex
 The guard uses slot's own classification (it loads `bin/slot` as a module), understands
 `&&`, `||`, `;`, pipes, `cd x && ...`, `env A=B ...`, `VAR=1 cmd`, `timeout`, `sh -c "..."`, and
 ignores quoted text and here-documents. `git push --no-verify` and `git commit --no-verify` run
-no hooks and are not flagged, and neither are `git commit` / `git push` in a repository that has no
-git hooks (no executable hook in the folder `git rev-parse --git-path hooks` names, which follows
-`core.hooksPath`, husky and worktrees; `cd dir &&` and `git -C dir` are followed). Test, build and
+no hooks and are not flagged, and neither are `git commit` / `git push` in a repository that has none
+of the hooks that command runs (commit: `pre-commit`, `prepare-commit-msg`, `commit-msg`,
+`post-commit`; push: `pre-push`), looking for an executable hook in the folder `git rev-parse --git-path hooks` names, which follows
+`core.hooksPath`, husky and worktrees; `cd dir &&` and `git -C dir` are followed. Test, build and
 typecheck commands are flagged in every folder.
 
 The guard also leaves alone any command that `slot run` would move to the light lane on its own (the
