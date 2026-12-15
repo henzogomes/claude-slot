@@ -201,6 +201,17 @@ pre .c{color:#8f8782}pre .k{color:var(--codek)}
 .shot{width:100%;display:block}
 .kwin{border-radius:12px;overflow:hidden;background:#1e1e2e;border:1px solid #00000040;box-shadow:0 24px 50px -24px #141110aa,0 0 0 .5px #0006}
 .kwin .shot{padding:10px 10px 12px}
+.lockterm{margin:0;border-radius:0;background:#1e1e2e;color:#cdd6f4;font:14px/1.7 "JetBrains Mono",monospace;padding:16px 18px 18px;min-height:7.5em;white-space:pre}
+.ctabtn{display:inline-grid;gap:2px;margin:10px 0 14px;padding:16px 24px;border-radius:12px;background:var(--red);color:var(--on);text-decoration:none;font:800 clamp(24px,2.4vw,32px)/1.1 "Sofia Sans Condensed",sans-serif;box-shadow:0 14px 30px -16px var(--red);transition:transform .15s}
+.ctabtn small{font:600 15px/1.3 "JetBrains Mono",monospace;opacity:.85;overflow-wrap:anywhere}
+.ctabtn:hover{transform:translateY(-2px)}.ctabtn:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+.ctanote{color:var(--mute);margin:0}
+.ctarow{display:flex;flex-wrap:wrap;align-items:center;gap:18px 26px;margin:10px 0 14px}
+.ctarow .ctabtn{margin:0}
+.qrcard{margin:0;background:#fff;border-radius:12px;padding:12px;display:grid;justify-items:center;box-shadow:0 10px 24px -14px #0008;border:1px solid var(--line)}
+.qrcard .qr{width:132px;height:132px;display:block;shape-rendering:crispEdges}
+
+.lockterm b{color:#f9e2af}.lockterm .s{color:#f38ba8}.lockterm .t{color:#94e2d5}.lockterm .w{color:#fab387}.lockterm .d{color:#7f849c}.lockterm .h{font-weight:700}
 /* timeline */
 .tl{list-style:none;margin:0;padding:0 0 0 22px;border-left:3px solid var(--red);display:grid;gap:16px}
 .tl li{position:relative}
@@ -257,7 +268,7 @@ dialog.view .cmenu button{display:flex;align-items:center;gap:9px;min-height:26p
 dialog.view .cmenu button:hover,dialog.view .cmenu button:focus-visible{background:#3b6fe0;outline:0}
 .credit{position:fixed;right:max(14px,env(safe-area-inset-right,0px));bottom:calc(10px + env(safe-area-inset-bottom,0px));margin:0;font:500 11px -apple-system,BlinkMacSystemFont,"Instrument Sans",sans-serif;color:#ffffff73;pointer-events:none}
 .cmenu .dot{width:9px;height:9px;border-radius:50%;flex:none}
-.cmenu .lt{background:#94e2d5}.cmenu .hv{background:#f5c2e7}
+.cmenu .lt{background:#94e2d5}.cmenu .hv{background:#f5c2e7}.cmenu .br{background:#f9e2af}
 dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;padding:0 16px;border:1px solid #ffffff66;border-radius:6px;background:#11111bb3;color:#fff;cursor:pointer}
 @media(max-width:860px){.slide{grid-template-columns:minmax(0,1fr);align-content:start}.board{margin:0;border-radius:10px;align-self:auto;padding:28px}h2{max-width:none}}
 @media(max-width:640px){.token{display:none}.flow{padding-bottom:0}.on .st{animation:hop 4s ease-in-out infinite;animation-delay:calc(var(--i)*1s)}.kinds{grid-template-columns:minmax(0,1fr)}.flow{grid-template-columns:minmax(0,1fr);gap:26px}.st:not(.seat)::after{content:"↓";right:auto;left:50%;top:auto;bottom:-25px;transform:translateX(-50%)}.core{height:40px}.wait i,.core i{width:12px;height:12px}}
@@ -282,7 +293,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
     </span>
   </div>
   <p class="credit">Photo: Pexels</p>
-  <div class="cmenu" id="cmenu" role="menu" hidden><button type="button" role="menuitem" id="addLight"><i class="dot lt"></i>Add light job</button><button type="button" role="menuitem" id="addHeavy"><i class="dot hv"></i>Add heavy job</button></div>
+  <div class="cmenu" id="cmenu" role="menu" hidden><button type="button" role="menuitem" id="addLight"><i class="dot lt"></i>Add light job</button><button type="button" role="menuitem" id="addHeavy"><i class="dot hv"></i>Add heavy job</button><button type="button" role="menuitem" id="addBrowser"><i class="dot br"></i>Add browser session</button></div>
   <div class="win">
     <div class="titlebar"><span class="lights"><button type="button" class="l r" id="winClose" aria-label="Fechar" data-en-aria="Close"></button><i class="l y"></i><button type="button" class="l g" id="winZoom" aria-label="Fechar" data-en-aria="Close"></button></span><span class="wtitle">slot status</span></div>
     <div class="tabbar"><span class="ktab">slot status</span><span class="kplus">+</span></div>
@@ -457,12 +468,25 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
   </div>
 </section>
 
+<section class="slide" aria-label="Locks" data-en-aria="Locks">
+  <div>
+    <h2 class="rise" data-en="One browser, many sessions">Um browser, muitas sessões</h2>
+    <ul class="pts">
+      <li class="rise" style="--i:1" data-en="Sessions and agents share one browser profile. Two at once, and one of them breaks with &lt;code&gt;Browser is already in use&lt;/code&gt;.">Sessões e agentes dividem o mesmo perfil de browser. Dois ao mesmo tempo, e um deles quebra com <code>Browser is already in use</code>.</li>
+      <li class="rise" style="--i:2" data-en="Every browser tool call takes the &lt;code&gt;browser&lt;/code&gt; lock on its own. Whoever comes second waits its turn, up to 10 minutes, instead of failing.">Toda chamada de ferramenta de browser pega o lock <code>browser</code> sozinha. Quem chega depois espera a vez, até 10 minutos, em vez de falhar.</li>
+      <li class="rise" style="--i:3" data-en="Each call renews the lease. Closing the browser releases it. If the session dies, the lock frees itself in about 30 seconds.">Cada chamada renova o lease. Fechar o browser libera. Se a sessão morre, o lock se solta em uns 30 segundos.</li>
+      <li class="rise" style="--i:4" data-en="Any other shared thing gets its own lock: &lt;code&gt;slot run --lock &amp;lt;name&amp;gt; -- …&lt;/code&gt; or &lt;code&gt;slot lock acquire &amp;lt;name&amp;gt;&lt;/code&gt;.">Qualquer outra coisa compartilhada ganha seu lock: <code>slot run --lock &lt;nome&gt; -- …</code> ou <code>slot lock acquire &lt;nome&gt;</code>.</li>
+    </ul>
+  </div>
+  <div class="rise kwin" style="--i:3"><div class="titlebar"><span class="lights"><i class="l r"></i><i class="l y"></i><i class="l g"></i></span><span class="wtitle">slot status</span></div><div class="tabbar"><span class="ktab">slot status</span><span class="kplus">+</span></div><pre class="lockterm" id="lockterm" aria-label="slot status: web-app holds the browser lock, api-tests waits, then takes it" data-en-aria="slot status: web-app holds the browser lock, api-tests waits, then takes it"></pre></div>
+</section>
+
 <section class="slide wide" aria-label="Open source" data-en-aria="Open source">
   <div>
     <h2 class="rise" data-en="slot is open source">O slot é open source</h2>
     <div class="facts">
       <div class="rise" style="--i:1"><span class="big" data-en="1 file">1 arquivo</span><small data-en="Python, standard library only">Python, só a biblioteca padrão</small></div>
-      <div class="rise" style="--i:2"><span class="big" id="n307" data-count="307" data-after="ci">307</span><small data-en="tests, about 2 minutes">testes, uns 2 minutos</small></div>
+      <div class="rise" style="--i:2"><span class="big" id="n307" data-count="370" data-after="ci">370</span><small data-en="tests, about 2 minutes">testes, uns 2 minutos</small></div>
       <div class="rise" style="--i:3"><span class="big" data-en="2 systems">2 sistemas</span><small data-en="macOS and Linux">macOS e Linux</small></div>
       <div class="rise" style="--i:4"><span class="big">MIT</span><small>github.com/henzogomes/claude-slot</small></div>
     </div>
@@ -474,8 +498,22 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
       <li class="rise" style="--i:7"><h3 data-en="Turn on auto-update">Ligar o auto-update</h3><p data-en="It comes off for marketplaces like this one. Without it, you stay on the version you installed.">Vem desligado para marketplaces como este. Sem ele, você fica na versão que instalou.</p><p class="path" data-en="&lt;code&gt;/plugin&lt;/code&gt; → Marketplaces → &lt;code&gt;claude-slot&lt;/code&gt; → turn on auto-update"><code>/plugin</code> → Marketplaces → <code>claude-slot</code> → ligar auto-update</p></li>
       <li class="rise" style="--i:8"><h3 data-en="Check">Conferir</h3><pre>/slot:doctor</pre><p data-en="Shows which slot runs, whether there is a &lt;code&gt;rules.json&lt;/code&gt;, and what the machine offers.">Mostra qual slot roda, se há <code>rules.json</code> e o que a máquina oferece.</p></li>
     </ol>
-    <p class="rise" style="--i:9" data-en="Questions?">Perguntas?</p>
   </div>
+</section>
+
+<section class="slide" aria-label="No GitHub" data-en-aria="On GitHub">
+  <div>
+    <h1 class="rise" data-en="Let your agents take turns">Deixe seus agentes fazerem fila</h1>
+    <p class="lede rise" style="--i:1" data-en="slot is free and open source. It installs in Claude Code in a minute, and every new session follows the queue.">O slot é gratuito e open source. Instala no Claude Code em um minuto, e toda sessão nova já segue a fila.</p>
+    <div class="ctarow rise" style="--i:2">
+      <a class="ctabtn" href="https://github.com/henzogomes/claude-slot" target="_blank" rel="noopener"><span data-en="Get it on GitHub">Pegue no GitHub</span><small>github.com/henzogomes/claude-slot</small></a>
+      <figure class="qrcard"><svg class="qr" role="img" aria-label="QR code: github.com/henzogomes/claude-slot" viewBox="0 0 29 29" preserveAspectRatio="none" version="1.1" xmlns="http://www.w3.org/2000/svg"> <g id="QRcode"> <path style="stroke:#141413" transform="translate(0,0.5)" d="M0,0h1M1,0h1M2,0h1M3,0h1M4,0h1M5,0h1M6,0h1M8,0h1M9,0h1M10,0h1M11,0h1M12,0h1M14,0h1M16,0h1M22,0h1M23,0h1M24,0h1M25,0h1M26,0h1M27,0h1M28,0h1M0,1h1M6,1h1M8,1h1M12,1h1M13,1h1M16,1h1M17,1h1M18,1h1M19,1h1M20,1h1M22,1h1M28,1h1M0,2h1M2,2h1M3,2h1M4,2h1M6,2h1M8,2h1M9,2h1M13,2h1M14,2h1M15,2h1M18,2h1M20,2h1M22,2h1M24,2h1M25,2h1M26,2h1M28,2h1M0,3h1M2,3h1M3,3h1M4,3h1M6,3h1M13,3h1M16,3h1M17,3h1M19,3h1M20,3h1M22,3h1M24,3h1M25,3h1M26,3h1M28,3h1M0,4h1M2,4h1M3,4h1M4,4h1M6,4h1M8,4h1M9,4h1M12,4h1M16,4h1M18,4h1M19,4h1M22,4h1M24,4h1M25,4h1M26,4h1M28,4h1M0,5h1M6,5h1M12,5h1M13,5h1M16,5h1M20,5h1M22,5h1M28,5h1M0,6h1M1,6h1M2,6h1M3,6h1M4,6h1M5,6h1M6,6h1M8,6h1M10,6h1M12,6h1M14,6h1M16,6h1M18,6h1M20,6h1M22,6h1M23,6h1M24,6h1M25,6h1M26,6h1M27,6h1M28,6h1M11,7h1M13,7h1M16,7h1M19,7h1M0,8h1M3,8h1M4,8h1M5,8h1M6,8h1M7,8h1M8,8h1M9,8h1M11,8h1M12,8h1M14,8h1M15,8h1M16,8h1M17,8h1M19,8h1M21,8h1M24,8h1M26,8h1M27,8h1M28,8h1M0,9h1M4,9h1M5,9h1M11,9h1M12,9h1M13,9h1M14,9h1M15,9h1M18,9h1M19,9h1M21,9h1M23,9h1M24,9h1M26,9h1M27,9h1M1,10h1M4,10h1M6,10h1M7,10h1M9,10h1M10,10h1M11,10h1M15,10h1M16,10h1M20,10h1M23,10h1M24,10h1M26,10h1M0,11h1M2,11h1M3,11h1M4,11h1M7,11h1M10,11h1M11,11h1M17,11h1M21,11h1M22,11h1M23,11h1M25,11h1M28,11h1M0,12h1M2,12h1M4,12h1M6,12h1M8,12h1M9,12h1M10,12h1M12,12h1M15,12h1M20,12h1M22,12h1M23,12h1M28,12h1M1,13h1M9,13h1M10,13h1M14,13h1M15,13h1M16,13h1M17,13h1M18,13h1M22,13h1M23,13h1M24,13h1M25,13h1M26,13h1M27,13h1M28,13h1M0,14h1M2,14h1M3,14h1M6,14h1M8,14h1M9,14h1M12,14h1M14,14h1M15,14h1M17,14h1M19,14h1M20,14h1M21,14h1M22,14h1M24,14h1M26,14h1M28,14h1M0,15h1M1,15h1M8,15h1M9,15h1M10,15h1M11,15h1M16,15h1M19,15h1M23,15h1M24,15h1M26,15h1M28,15h1M0,16h1M2,16h1M3,16h1M6,16h1M8,16h1M13,16h1M15,16h1M19,16h1M20,16h1M21,16h1M25,16h1M0,17h1M2,17h1M3,17h1M5,17h1M7,17h1M9,17h1M10,17h1M11,17h1M12,17h1M14,17h1M15,17h1M18,17h1M19,17h1M24,17h1M26,17h1M27,17h1M0,18h1M1,18h1M2,18h1M4,18h1M6,18h1M7,18h1M10,18h1M11,18h1M13,18h1M15,18h1M16,18h1M17,18h1M19,18h1M24,18h1M25,18h1M28,18h1M0,19h1M1,19h1M3,19h1M5,19h1M7,19h1M9,19h1M10,19h1M11,19h1M12,19h1M13,19h1M14,19h1M16,19h1M19,19h1M22,19h1M25,19h1M26,19h1M0,20h1M1,20h1M2,20h1M3,20h1M4,20h1M6,20h1M7,20h1M13,20h1M16,20h1M17,20h1M20,20h1M21,20h1M22,20h1M23,20h1M24,20h1M25,20h1M26,20h1M27,20h1M8,21h1M9,21h1M12,21h1M13,21h1M14,21h1M15,21h1M18,21h1M20,21h1M24,21h1M25,21h1M0,22h1M1,22h1M2,22h1M3,22h1M4,22h1M5,22h1M6,22h1M8,22h1M12,22h1M13,22h1M15,22h1M16,22h1M17,22h1M19,22h1M20,22h1M22,22h1M24,22h1M25,22h1M0,23h1M6,23h1M8,23h1M10,23h1M13,23h1M15,23h1M16,23h1M17,23h1M19,23h1M20,23h1M24,23h1M27,23h1M28,23h1M0,24h1M2,24h1M3,24h1M4,24h1M6,24h1M8,24h1M10,24h1M11,24h1M12,24h1M13,24h1M15,24h1M16,24h1M19,24h1M20,24h1M21,24h1M22,24h1M23,24h1M24,24h1M25,24h1M27,24h1M0,25h1M2,25h1M3,25h1M4,25h1M6,25h1M8,25h1M9,25h1M10,25h1M11,25h1M13,25h1M14,25h1M15,25h1M16,25h1M21,25h1M28,25h1M0,26h1M2,26h1M3,26h1M4,26h1M6,26h1M9,26h1M10,26h1M15,26h1M17,26h1M18,26h1M20,26h1M21,26h1M23,26h1M24,26h1M26,26h1M27,26h1M28,26h1M0,27h1M6,27h1M9,27h1M10,27h1M11,27h1M12,27h1M13,27h1M15,27h1M22,27h1M23,27h1M25,27h1M26,27h1M28,27h1M0,28h1M1,28h1M2,28h1M3,28h1M4,28h1M5,28h1M6,28h1M8,28h1M9,28h1M10,28h1M11,28h1M13,28h1M18,28h1M19,28h1M20,28h1M22,28h1M24,28h1"/> </g> </svg></figure>
+    </div>
+    <p class="ctanote rise" style="--i:3" data-en="Stars, issues and pull requests are welcome.">Stars, issues e pull requests são bem-vindos.</p>
+  </div>
+  <div class="rise kwin" style="--i:3"><div class="titlebar"><span class="lights"><i class="l r"></i><i class="l y"></i><i class="l g"></i></span><span class="wtitle">claude</span></div><div class="tabbar"><span class="ktab">claude</span><span class="kplus">+</span></div><pre class="lockterm"><span class="d">&gt;</span> /plugin marketplace add henzogomes/claude-slot
+<span class="d">&gt;</span> /plugin install slot@claude-slot
+<span class="d">&gt;</span> /reload-plugins</pre></div>
 </section>
 
 </main>
@@ -511,6 +549,8 @@ function makeSim(el) {
     ['docs-site', 'code/docs', 'docs link check', 'light', 5, 3, '', 0, '130M', '22%'],
     ['mobile-app', 'code/mobile', 'ruff scripts', 'light', 10, 3, '', 0, '210M', '64%']
   ].map(([session, where, job, lane, est, dur, uses, batch, mem, cpu]) => ({session, where, job, lane, est, dur, uses, batch, mem, cpu}));
+  const BROWSER = [['web-app', 'code/web-app', 18], ['mobile-app', 'code/mobile', 14], ['docs-site', 'code/docs', 12], ['api-tests', 'code/api', 10]]
+    .map(([session, where, dur]) => ({session, label: where.split('/')[1] + ': browser tools (pw)', dur}));
   const pick = name => ({...POOL.find(p => p.job === name), waited: 0, ran: 0});
   let st, timer = null, tick = 0, failFlip = 0;
   const reset = () => {
@@ -521,6 +561,7 @@ function makeSim(el) {
       light: [{...pick('lint web-app'), ran: 2}, {...pick('markdown lint'), ran: 1}],
       hq: [{...pick('push feature/search-filter'), waited: 4}, {...pick('docs build'), waited: 3}, {...pick('full test suite'), waited: 3}],
       lq: [{...pick('api unit tests (changed files)'), waited: 2}],
+      lock: {holder: {...BROWSER[0], held: 6}, wait: [{...BROWSER[1], waited: 2}]},
       done: [
         ['api-tests', 'api integration tests', 'heavy', 'ok', 0, 13, '2.2G', '685%', hm(1)],
         ['release', 'push release/2.4', 'heavy', 'ok', 18, 9, '796M', '378%', hm(1)],
@@ -539,6 +580,7 @@ function makeSim(el) {
     return body;
   };
   const sess = s => c(`[${s}]`, 14, SC[s]);
+  const newTag = () => document.documentElement.lang === 'en' ? '← new' : '← novo';   // demo marker, not slot output: follows the deck language
   const finish = (j) => {
     let result = 'ok';
     if (j.job === 'web-app typecheck') result = (failFlip++ % 2) ? 'ok' : 'exit 2';
@@ -561,6 +603,23 @@ function makeSim(el) {
     if (p.lane === 'heavy' && st.hq.length < 4) st.hq.push({...p, waited: 0, ran: 0});
     if (p.lane === 'light' && st.lq.length < 2) st.lq.push({...p, waited: 0, ran: 0});
   };
+  // browser lock: one holder, the rest wait in arrival order; a released lock goes to the first waiter
+  const browserBusy = () => new Set([st.lock.holder, ...st.lock.wait].filter(Boolean).map(b => b.session));
+  const browserArrive = (fresh) => {
+    const busy = browserBusy();
+    const free = BROWSER.filter(b => !busy.has(b.session));
+    if (!free.length || st.lock.wait.length >= (fresh ? 3 : 1)) return false;
+    const b = {...free[(tick * 3) % free.length], waited: 0, held: 0, fresh};
+    if (!st.lock.holder) st.lock.holder = b; else st.lock.wait.push(b);
+    return true;
+  };
+  const addBrowser = () => { browserArrive(4); draw(); };
+  const lockStep = () => {
+    const lk = st.lock;
+    if (lk.holder) { lk.holder.held++; if (lk.holder.fresh) lk.holder.fresh--; if (lk.holder.held >= lk.holder.dur) lk.holder = null; }
+    lk.wait.forEach(b => { b.waited++; if (b.fresh) b.fresh--; });
+    if (!lk.holder && lk.wait.length) { lk.holder = lk.wait.shift(); lk.holder.held = 0; }
+  };
   let addN = 0;
   const add = lane => {
     const busy = new Set([...st.heavy, ...st.light, ...st.hq, ...st.lq].map(j => j.job));
@@ -581,15 +640,17 @@ function makeSim(el) {
     st.hq.forEach(j => j.waited++); st.lq.forEach(j => j.waited++);
     if (!st.heavy.length) { const j = nextHeavy(); if (j) { j.ran = 0; st.heavy.push(j); } }
     while (st.light.length < 2 && st.lq.length) { const j = st.lq.shift(); j.ran = 0; st.light.push(j); }
+    lockStep();
     if (tick % 4 === 0) arrive();
+    if (tick % 15 === 0) browserArrive(0);
     draw();
   };
-  const seat = (n, max, col, name) => `<b style="color:${col}">${name}</b> <span style="color:${C.busy}">${n >= max ? `${n}/${max} busy` : `${max - n}/${max} free`}</span>`;
+  const seat = (n, max, col, name) => `<b style="color:${col}">${name}</b> ` + (n >= max ? `<span style="color:${C.busy}">${n}/${max} busy</span>` : n === 0 ? `<span style="color:${C.ok}">0/${max} free</span>` : `<span style="color:${C.light}">${n}/${max}</span>`);
   const draw = () => {
     const now = new Date();
     const day = now.toLocaleDateString('en-US', {weekday: 'short'});
     const L = [];
-    L.push(`<b>slot</b> · ${day} ${now.toTimeString().slice(0, 5)} · ${seat(st.heavy.length, 1, C.heavy, 'heavy')} · ${seat(st.light.length, 2, C.light, 'light')}`, '');
+    L.push(`<b>slot</b> <span style="color:${C.dim}">0.3.1</span> · ${day} ${now.toTimeString().slice(0, 5)} · ${seat(st.heavy.length, 1, C.heavy, 'heavy')} · ${seat(st.light.length, 2, C.light, 'light')}`, '');
     const run = [...st.heavy, ...st.light];
     L.push(`<b>RUNNING</b>${run.length ? '' : ' · nothing'}`);
     if (run.length) {
@@ -601,12 +662,22 @@ function makeSim(el) {
       L.push(`<b style="color:${col}">${title}</b>` + (q.length ? ` · ${q.length} waiting <span style="color:${C.dim}">· ${why}</span>` : ' · empty'));
       if (!q.length) { L.push(''); return; }
       L.push('  ' + c('#', 3, C.dim) + c('session', 14, C.dim) + c('job', 31, C.dim) + c('waited', 7, C.dim, {r: 1}) + c('est', 6, C.dim, {r: 1}) + '  ' + c('uses', 12, C.dim) + c('where', 14, C.dim));
-      q.forEach((j, i) => L.push('  ' + c(i + 1, 3, C.dim) + sess(j.session) + c(j.job, 31) + c(dur(j.waited), 7, null, {r: 1}) + c(dur(j.est), 6, null, {r: 1}) + '  ' + c(j.uses, 12, j.uses === 'containers' ? C.cont : null) + c(j.where, 14, C.dim) + (j.batch ? c('batch', 6, C.dim) : '') + (j.fresh ? `<b style="color:${C.ok}">← novo</b>` : '')));
+      q.forEach((j, i) => L.push('  ' + c(i + 1, 3, C.dim) + sess(j.session) + c(j.job, 31) + c(dur(j.waited), 7, null, {r: 1}) + c(dur(j.est), 6, null, {r: 1}) + '  ' + c(j.uses, 12, j.uses === 'containers' ? C.cont : null) + c(j.where, 14, C.dim) + (j.batch ? c('batch', 6, C.dim) : '') + (j.fresh ? `<b style="color:${C.ok}">${newTag()}</b>` : '')));
       L.push('');
     };
     const hq = [...st.hq].sort((a, b) => (a.batch - b.batch) || (a.est - b.est));
     queue('HEAVY QUEUE', C.heavy, hq, st.heavy.length ? 'a heavy job is running' : 'starting next', 1);
     queue('LIGHT QUEUE', C.light, st.lq, `${st.light.length} light jobs running (max 2)`, 0);
+    const lk = st.lock;
+    if (lk.holder) {
+      const exp = s => { const m = Math.floor((7199 - s) / 60); return Math.floor(m / 60) + 'h' + String(m % 60).padStart(2, '0') + 'm'; };
+      L.push(`<b style="color:${C.busy}">LOCKS</b> · 1 held` + (lk.wait.length ? ` · ${lk.wait.length} waiting` : ''));
+      L.push('  ' + c('lock', 9, C.dim) + c('session', 14, C.dim) + c('holder / waiting', 40, C.dim) + c('for', 5, C.dim, {r: 1}) + '  ' + c('expires', 8, C.dim));
+      const h = lk.holder;
+      L.push('  ' + c('browser', 9, null, {b: 1}) + sess(h.session) + c(`lease '${h.label}'`, 40) + c(dur(h.held), 5, null, {r: 1}) + '  ' + c(exp(h.held), 8) + (h.fresh ? `<b style="color:${C.ok}">${newTag()}</b>` : ''));
+      lk.wait.forEach((b, i) => L.push('  ' + c('', 9) + sess(b.session) + c(`#${i + 1} lease '${b.label}'`, 40, C.busy) + c(dur(b.waited), 5, null, {r: 1}) + '  ' + c('', 8) + c('waiting', 8, C.busy) + (b.fresh ? `<b style="color:${C.ok}">${newTag()}</b>` : '')));
+      L.push('');
+    }
     L.push(`<b>RECENTLY FINISHED</b> <span style="color:${C.dim}">· last ${st.done.length}</span>`);
     L.push('  ' + c('ended', 7, C.dim) + c('session', 14, C.dim) + c('job', 31, C.dim) + c('lane', 7, C.dim) + c('result', 8, C.dim) + c('waited', 7, C.dim, {r: 1}) + c('ran', 6, C.dim, {r: 1}) + c('peak mem', 10, C.dim, {r: 1}) + c('peak cpu', 10, C.dim, {r: 1}));
     st.done.forEach(([s, job, lane, res, w, r, mem, cpu, at]) => L.push('  ' + c(at, 7, C.dim) + sess(s) + c(job, 31) + c(lane, 7, C[lane]) + c(res, 8, res === 'ok' ? C.ok : C.bad) + c(dur(w), 7, null, {r: 1}) + c(dur(r), 6, null, {r: 1}) + c(mem, 10, null, {r: 1}) + c(cpu, 10, null, {r: 1})));
@@ -618,7 +689,7 @@ function makeSim(el) {
     start() { if (timer) return; reset(); draw(); timer = setInterval(step, 1000); },
     stop() { clearInterval(timer); timer = null; },
     resume() { if (!timer) timer = setInterval(step, 1000); },
-    add
+    add, addBrowser
   };
 }
 {
@@ -708,12 +779,37 @@ function makeSim(el) {
   let ciTimers = [];
   const runCI = () => {
     ciTimers.forEach(clearTimeout); ciTimers = [];
-    if (still) { ciItems.forEach(li => li.classList.add('ok')); n307.textContent = 307; return; }
+    if (still) { ciItems.forEach(li => li.classList.add('ok')); n307.textContent = 370; return; }
     ciItems.forEach(li => li.classList.remove('ok'));
     n307.textContent = 0;
     const at = [700, 1150, 1450, 1700, 2000, 2450, 3200];
     ciItems.forEach((li, i) => ciTimers.push(setTimeout(() => li.classList.add('ok'), at[i])));
     ciTimers.push(setTimeout(() => countUp(n307), 3400));
+  };
+
+  // locks slide: replays the real LOCKS view from the live test, on a loop
+  const lockterm = document.getElementById('lockterm');
+  let lockTimer = null;
+  const pad = (x, n) => (x + ' '.repeat(n)).slice(0, n);
+  const lockFrame = (holder, hFor, waiter, wFor) => {
+    const head = waiter ? '<b class="h">LOCKS</b> · 1 held · 1 waiting' : '<b class="h">LOCKS</b> · 1 held';
+    const L = [head, '<span class="d">  lock     session      holder / waiting        for  expires</span>'];
+    L.push('  <span class="h">browser</span>  <span class="s">' + pad('[' + holder + ']', 12) + '</span> ' + pad("lease 'browser tools'", 23) + ' ' + hFor.padStart(4) + '    1h59m');
+    if (waiter) L.push('           <span class="s">' + pad('[' + waiter + ']', 12) + '</span> <span class="w">' + pad("#1 lease 'browser tools'", 23) + '</span> ' + wFor.padStart(4) + '         <span class="w">waiting</span>');
+    return L.join('\n');
+  };
+  const lockFrames = [];
+  for (let t = 0; t <= 32; t += 4) lockFrames.push(lockFrame('web-app', (t + 6) + 's', 'api-tests', t + 's'));
+  for (let t = 0; t <= 12; t += 4) lockFrames.push(lockFrame('api-tests', t + 's', null, ''));
+  const runLocks = () => {
+    clearInterval(lockTimer);
+    let i = 0;
+    lockterm.innerHTML = lockFrames[still ? lockFrames.length - 1 : 0];
+    if (still) return;
+    lockTimer = setInterval(() => {
+      i = (i + 1) % (lockFrames.length + 3);          // three beats of pause on the last frame
+      lockterm.innerHTML = lockFrames[Math.min(i, lockFrames.length - 1)];
+    }, 700);
   };
 
   // flow slide: a ticket travels Sessões → slot run → Queue → Seat
@@ -796,6 +892,7 @@ function makeSim(el) {
     if (s.contains(cpu)) loop42();
     if (s.contains(n307)) runCI();
     if (s.contains(flow)) runFlow();
+    if (s.contains(lockterm)) runLocks();
   };
   const io = new IntersectionObserver(es => {
     es.forEach(e => {
@@ -856,6 +953,7 @@ function makeSim(el) {
   });
   document.getElementById('addLight').addEventListener('click', () => { sim.add('light'); hideMenu(); });
   document.getElementById('addHeavy').addEventListener('click', () => { sim.add('heavy'); hideMenu(); });
+  document.getElementById('addBrowser').addEventListener('click', () => { sim.addBrowser(); hideMenu(); });
   view.addEventListener('pointerdown', e => { if (!cmenu.hidden && !cmenu.contains(e.target)) hideMenu(); });
   view.addEventListener('close', hideMenu);
   const clock = document.getElementById('clock');
