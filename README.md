@@ -166,8 +166,17 @@ ignores quoted text and here-documents. `git push --no-verify` and `git commit -
 no hooks and are not flagged, and neither are `git commit` / `git push` in a repository that has no
 git hooks (no executable hook in the folder `git rev-parse --git-path hooks` names, which follows
 `core.hooksPath`, husky and worktrees; `cd dir &&` and `git -C dir` are followed). Test, build and
-typecheck commands are flagged in every folder. Every warning or denial is logged as one JSON line in
-`~/.claude/state/slot/guard.jsonl` (time, mode, session id, cwd, command, kind of job). It takes
+typecheck commands are flagged in every folder.
+
+The guard also leaves alone any command that `slot run` would move to the light lane on its own (the
+automatic light lane: the built-in kinds and the [rules file](#rules-file)'s `auto_light` rules); it
+calls the same function the queue uses, so the two never disagree. So when a repository's hooks only
+lint or scan for secrets, one `auto_light` rule for its `git commit` / `git push` makes those run in
+the light lane under `slot run` and silences the guard for them; commits and pushes that slot would
+run heavy are still flagged (and denied under `deny`). `SLOT_AUTO_LIGHT=0` turns both off.
+
+Every warning or denial is logged as one JSON line in `~/.claude/state/slot/guard.jsonl` (time, mode,
+session id, cwd, command, kind of job); commands the guard leaves alone are not logged. It takes
 about 60-120 ms per Bash call, and any error inside it means it stays silent: it never breaks a
 session.
 
