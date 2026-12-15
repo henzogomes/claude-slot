@@ -43,6 +43,8 @@ def run_guard(command, env_extra=None, raw=None, slot_arg=SLOT):
     state = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
     env = dict((k, v) for k, v in os.environ.items() if not k.startswith('SLOT_'))
     env['SLOT_STATE_DIR'] = state
+    # never the machine's own rules file: its auto_light rules would change what the guard says
+    env['SLOT_RULES'] = os.path.join(state, 'no-rules.json')
     env.update(env_extra or {})
     payload = raw if raw is not None else json.dumps({
         'session_id': 'sess-1', 'cwd': '/w', 'hook_event_name': 'PreToolUse', 'tool_name': 'Bash',
@@ -118,16 +120,16 @@ class Parsing(unittest.TestCase):
             g.simple_commands('echo "oops')
 
 
-class GitHooks(unittest.TestCase):
-    """git commit / git push are only heavy because a hook may run checks: in a repository with no
-    git hooks the guard stays quiet about them (Henzo, 2026-12-12). Test, build and typecheck
-    commands are still flagged everywhere."""
+class RepoFixture(object):
+    """Throw-away git repositories under a temp folder, with HOME and the git config isolated."""
     def setUp(self):
         self.saved = dict(os.environ)
         self.root = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
         os.environ['GIT_CONFIG_GLOBAL'] = os.path.join(self.root, 'no-global-gitconfig')
         os.environ['GIT_CONFIG_NOSYSTEM'] = '1'
         os.environ['HOME'] = self.root
+        os.environ['SLOT_RULES'] = os.path.join(self.root, 'no-rules.json')
+        os.environ.pop('SLOT_AUTO_LIGHT', None)
 
     def tearDown(self):
         os.environ.clear(); os.environ.update(self.saved)
@@ -148,6 +150,12 @@ class GitHooks(unittest.TestCase):
 
     def kinds(self, cmd, cwd):
         return [k for k, _ in g.find_heavy(cmd, m, cwd)]
+
+
+class GitHooks(RepoFixture, unittest.TestCase):
+    """git commit / git push are only heavy because a hook may run checks: in a repository with no
+    git hooks the guard stays quiet about them (Henzo, 2026-12-12). Test, build and typecheck
+    commands are still flagged everywhere."""
 
     def test_hookless_repo_commit_and_push_are_quiet(self):
         d = self.repo('plain')
@@ -190,6 +198,82 @@ class GitHooks(unittest.TestCase):
         r, out, recs = run_guard(None, raw=raw)
         self.assertIsNone(out)
         self.assertEqual(recs, [])
+
+
+class LightLane(RepoFixture, unittest.TestCase):
+    """The guard stays quiet about a command slot itself would move to the light lane (the automatic
+    light lane: built-in kinds and the rules file's auto_light), and keeps warning when slot would run
+    it heavy. One classification: the guard calls the same function `slot run` uses."""
+    def write_rules(self, rules):
+        p = os.path.join(self.root, 'rules.json')
+        with open(p, 'w') as f:
+            json.dump(rules, f)
+        os.environ['SLOT_RULES'] = p
+        return p
+
+    def rules(self):
+        return self.write_rules({'auto_light': [
+            {'argv': ['git', 'push'], 'cwd': 'lint-only', 'kind': 'push (hook runs lint only)'},
+            {'argv': ['git', 'commit'], 'cwd': 'lint-only', 'kind': 'commit (hook runs lint only)'}]})
+
+    def test_rule_matched_commit_and_push_are_quiet(self):
+        self.rules()
+        d = self.repo('lint-only', hook='pre-push')
+        self.repo('lint-only-c', hook='pre-commit')
+        self.assertEqual(m.auto_lane_reason(['git', 'push', 'origin', 'x'], d), 'push (hook runs lint only)')
+        self.assertEqual(self.kinds('git push origin x', d), [])
+        self.assertEqual(self.kinds('git add a && git commit -m x && git push', d), [])
+        self.assertEqual(self.kinds('cd lint-only && git push', self.root), [])
+
+    def test_heavy_hooks_still_warn(self):
+        self.rules()
+        d = self.repo('full-suite', hook='pre-push')
+        self.assertIsNone(m.auto_lane_reason(['git', 'push'], d))
+        self.assertEqual(self.kinds('git push origin x', d), ['git push'])
+        self.assertEqual(self.kinds('cd full-suite && git push', self.root), ['git push'])
+
+    def test_only_the_heavy_part_warns(self):
+        self.rules()
+        d = self.repo('lint-only', hook='pre-push')
+        self.assertEqual(self.kinds('git push && pytest -q', d), ['pytest'])
+
+    def test_built_in_light_kinds_are_quiet(self):
+        self.assertEqual(self.kinds('yarn vitest run src/a.test.ts', self.root), [])
+        self.assertEqual(self.kinds('yarn vitest run', self.root), ['vitest'])
+        self.assertEqual(self.kinds('yarn vitest run src/', self.root), ['vitest'])
+
+    def test_wrapper_prefix_keeps_it_heavy_as_slot_would(self):
+        """`slot run -- timeout 60 git push` is not matched by the rule, so the guard warns too."""
+        self.rules()
+        d = self.repo('lint-only', hook='pre-push')
+        self.assertIsNone(m.auto_lane_reason(['timeout', '60', 'git', 'push'], d))
+        self.assertEqual(self.kinds('timeout 60 git push', d), ['git push'])
+
+    def test_auto_light_off_brings_the_warning_back(self):
+        self.rules()
+        d = self.repo('lint-only', hook='pre-push')
+        os.environ['SLOT_AUTO_LIGHT'] = '0'
+        self.assertIsNone(m.auto_lane_reason(['git', 'push'], d))
+        self.assertEqual(self.kinds('git push', d), ['git push'])
+
+    def test_hook_is_silent_and_logs_nothing_for_light_commands(self):
+        p = self.rules()
+        d = self.repo('lint-only', hook='pre-push')
+        raw = json.dumps({'session_id': 's', 'cwd': d, 'tool_name': 'Bash',
+                          'tool_input': {'command': 'git push origin x'}})
+        for mode in ('warn', 'deny'):
+            r, out, recs = run_guard(None, raw=raw, env_extra={'SLOT_RULES': p, 'SLOT_GUARD': mode})
+            self.assertEqual((r.returncode, r.stdout, recs), (0, '', []), mode)
+
+    def test_hook_still_denies_heavy_pushes(self):
+        p = self.rules()
+        d = self.repo('full-suite', hook='pre-push')
+        raw = json.dumps({'session_id': 's', 'cwd': d, 'tool_name': 'Bash',
+                          'tool_input': {'command': 'git push origin x'}})
+        r, out, recs = run_guard(None, raw=raw, env_extra={'SLOT_RULES': p, 'SLOT_GUARD': 'deny'})
+        self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+        self.assertIn('auto_light', out['hookSpecificOutput']['permissionDecisionReason'])
+        self.assertEqual([x['kind'] for x in recs], ['git push'])
 
 
 class Hook(unittest.TestCase):

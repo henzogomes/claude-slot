@@ -251,7 +251,8 @@ CURRENT DEFAULTS (since 2026-12-10; they replace parts of the older text above)
   AUTOMATIC LIGHT LANE. A heavy job whose every simple command is a measured short kind moves to
     the light lane and prints `lane: light (automatic: ...)`. Built in: `yarn install` and vitest on
     1-3 explicit test files; more kinds come from the RULES FILE. --no-auto-lane (or
-    SLOT_AUTO_LIGHT=0) keeps a job heavy.
+    SLOT_AUTO_LIGHT=0) keeps a job heavy. The plugin's guard uses the same test (auto_lane_reason):
+    it does not flag a command slot would run in the light lane.
   SLEEP-AWARE TIMES. Waits and run times leave out the time the machine slept (wall clock minus
     the monotonic clock); the log records wait_asleep_s / run_asleep_s.
   KEEP AWAKE. While a job runs, slot keeps the machine from idle-sleeping (macOS caffeinate -i -w
@@ -3330,6 +3331,16 @@ def auto_light_reason(cmd, cwd):
     return ' + '.join(sorted(set(kinds))) if kinds else None
 
 
+def auto_lane_reason(cmd, cwd, no_auto_lane=False):
+    """Why `slot run` would move this job (argv list) from the heavy to the light lane on its own,
+    or None: the automatic light lane (built-in kinds + the rules file), unless --no-auto-lane or
+    SLOT_AUTO_LIGHT=0. The plugin's guard calls this same function, so the guard and the queue
+    never disagree about what runs light."""
+    if no_auto_lane or os.environ.get('SLOT_AUTO_LIGHT', '1') == '0':
+        return None
+    return auto_light_reason(cmd, cwd)
+
+
 def predict_run_s(st, label, cwd):
     """Median run time of the same kind of job (label without ids + repo) in recent history."""
     try:
@@ -3455,8 +3466,8 @@ def cmd_run(args):
             return prc if 0 < prc < 128 else 1
     # Measured short kinds go to the light lane on their own (built-ins + user rules file).
     weight_src = 'caller'
-    if weight == 'heavy' and not args.no_auto_lane and os.environ.get('SLOT_AUTO_LIGHT', '1') != '0':
-        why = auto_light_reason(cmd, os.getcwd())
+    if weight == 'heavy':
+        why = auto_lane_reason(cmd, os.getcwd(), args.no_auto_lane)
         if why:
             weight = 'light'
             weight_src = 'auto: %s' % why

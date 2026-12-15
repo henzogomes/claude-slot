@@ -10,9 +10,11 @@ commit` with hooks, ...) that is not already inside `slot run ... --`, it acts p
   deny            block the tool call with the same text as the reason.
   off             do nothing.
 
-The classification is slot's own (command_kind() in bin/slot, loaded as a module from the path
-given as the first argument), so the guard and the queue never disagree about what is heavy.
-Every warn or deny is logged as one JSON line in <slot state dir>/guard.jsonl.
+The classification is slot's own (command_kind() and auto_lane_reason() in bin/slot, loaded as a
+module from the path given as the first argument), so the guard and the queue never disagree about
+what is heavy: a command `slot run` would move to the light lane on its own (built-in kinds and the
+rules file's auto_light rules) is left alone. Every warn or deny is logged as one JSON line in
+<slot state dir>/guard.jsonl; commands left alone are not logged.
 
 This hook must never break a session: any error means exit 0 with no output.
 
@@ -146,10 +148,21 @@ def git_dir_arg(toks, cwd):
     return d
 
 
+def runs_light(toks, slot, cwd):
+    """True when `slot run -- <toks>` (no flags) would put the job in the light lane on its own. Any
+    error (an older bin/slot without auto_lane_reason, a broken rules file) = False: warn as before."""
+    try:
+        f = getattr(slot, 'auto_lane_reason', None)
+        return bool(f and f(list(toks), cwd or ''))
+    except Exception:
+        return False
+
+
 def find_heavy(command, slot, cwd=None):
     """[(kind, simple command text)] for the heavy simple commands outside `slot run`.
     With cwd (the session's folder), `git commit` / `git push` in a repository that has no git hooks
-    are left out: nothing heavy can run there. `cd <dir>` earlier in the line is followed."""
+    are left out: nothing heavy can run there. `cd <dir>` earlier in the line is followed.
+    A simple command slot itself would run in the light lane (auto_lane_reason) is left out too."""
     hits = []
     here = cwd
     for toks in simple_commands(command):
@@ -162,6 +175,8 @@ def find_heavy(command, slot, cwd=None):
         if not kind:
             continue
         if here and kind in GIT_HOOK_KINDS and repo_has_hooks(git_dir_arg(toks, here)) is False:
+            continue
+        if runs_light(toks, slot, here):
             continue
         hits.append((kind, ' '.join(shlex.quote(t) for t in toks)))
     return hits
@@ -181,6 +196,10 @@ def message(hits, command):
     if not single:
         lines.append('Wrap only the heavy part (%s); keep the rest outside.'
                      % '; '.join(h[1] for h in hits))
+    if any(k in GIT_HOOK_KINDS for k, _ in hits):
+        lines.append('If this repository\'s git hooks only run light checks (lint, a secret scan), an '
+                     'auto_light rule in the slot rules file moves its commits/pushes to the light lane '
+                     'and this note stops (see "Rules file" in the slot README).')
     lines.append('Why: slot runs one heavy job at a time across every session on this machine, so '
                  'parallel test runs, builds and pushes do not overload it.')
     return '\n'.join(lines)
