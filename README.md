@@ -24,6 +24,8 @@ in one queue per machine:
 - **Sleep-aware timing and keep-awake.** Waits and run times leave out the time the machine
   slept, and the machine is kept from idle-sleeping while a job runs (macOS `caffeinate`, Linux
   `systemd-inhibit` where systemd runs).
+- **Named locks.** `slot run --lock browser -- ...` and `slot lock acquire browser` give one owner
+  at a time a shared resource the lanes know nothing about (a browser, a dev server, a test DB).
 - **Visible.** `slot status` shows who runs, who waits and why; `slot stats` analyses the log.
 
 The plugin adds `slot` to the Bash tool's PATH, a SessionStart hook that tells every session how
@@ -145,6 +147,46 @@ Rules of thumb (the SessionStart hook gives sessions the same list):
 
 `slot --help` documents every option, lane rule, environment variable and log field.
 
+## Named locks
+
+Lanes decide how many jobs run at once; they do not give anyone a resource. A named lock does: one
+owner at a time, the others wait in line (first come, first served).
+
+For one command, add `--lock` to `slot run`. The job holds the lock exactly while it runs:
+
+```
+slot run --lock testdb --label "db tests" --est 120 -- pytest -q tests/db
+```
+
+For work that spans many tool calls, such as an agent driving a browser through an MCP server,
+take a lease, do the work, release it:
+
+```
+slot lock acquire browser --label "checkout smoke"   # waits its turn, exits 0 holding the lock
+# ... many browser tool calls ...
+slot lock release browser
+slot lock status                                      # held locks, owners, waiters (also in slot status)
+```
+
+- The lease belongs to the Claude Code session that took it (outside Claude Code: the shell that
+  ran `slot lock acquire`). Acquiring again from the same session returns at once and renews it, and
+  that session's own `slot run --lock browser` jobs run under it without waiting.
+- A lease frees itself when its session is gone (watched like a job's session, see
+  [When a session ends](#when-a-session-ends)) or after its maximum hold time: `--max-hold SECS`,
+  else `SLOT_LOCK_MAX_HOLD`, **default 2 hours**. A crashed agent never blocks a lock for long.
+- Same exit codes as `slot run`: 124 = `--max-wait` expired, 70 = internal error, 69 = the session
+  is gone; in all of them nothing is held. A queued `slot lock acquire` can wait longer than the Bash
+  tool's 10-minute limit: start it with `run_in_background`, or give it a `--max-wait`.
+- **Locks and lanes.** A `slot run --lock` job waits for its lock *before* it joins its lane, so
+  waiting for a lock never holds or blocks a heavy or light seat. Once the lock is free and the job is
+  first in line, it joins the lane queue (keeping its place in the lock's line) and takes the lock
+  with its seat. A job that already holds a seat (a nested `slot run --lock` inside a job) never
+  queues behind other waiters, only behind the current holder, so the lanes cannot deadlock on a lock.
+  Several `--lock` options are taken together, in name order.
+- Names: 1-64 letters, digits, `.`, `_` or `-`, starting with a letter or digit.
+
+`slot --help` (NAMED LOCKS) has the details and the limits.
+
 ## The guard
 
 The PreToolUse hook looks at every Bash command Claude is about to run. When a simple command in
@@ -264,7 +306,8 @@ not supported.
 ## State
 
 Everything lives in `~/.claude/state/slot/` (override with `SLOT_STATE_DIR`): the queues, seat
-locks, the job log `log.jsonl`, metrics and the guard log. Kill switches: `echo 1 >
+locks, the named locks (`locks/`, events in `locks.jsonl`), the job log `log.jsonl`, metrics and the
+guard log. Kill switches: `echo 1 >
 ~/.claude/state/slot/light_max` (one light seat) and `heavy_max` (one heavy seat, the default).
 Details in `slot --help` under STATE LAYOUT.
 
