@@ -32,9 +32,10 @@ def wait_for(pred, timeout=15.0, step=0.1):
 
 class Names(unittest.TestCase):
     def test_valid_and_invalid_names(self):
-        for ok in ('browser', 'dev-server', 'test_db.main', 'A1', 'x' * 64):
+        for ok in ('browser', 'dev-server', 'test_db.main', 'a1', 'x' * 64):
             self.assertTrue(m.lock_name_ok(ok), ok)
-        for bad in ('', '.', '..', '.hidden', '-x', '_x', 'a/b', 'a b', 'x' * 65, 'é', 'a:b', 'a,b', None):
+        for bad in ('', '.', '..', '.hidden', '-x', '_x', 'a/b', 'a b', 'x' * 65, 'é', 'a:b', 'a,b', None,
+                    'browser\n', 'Browser', 'A1'):
             self.assertFalse(m.lock_name_ok(bad), bad)
 
 
@@ -385,6 +386,38 @@ class Locks(unittest.TestCase):
         self.assertIn('lock browser', text)
         self.go(d)
         self.assertEqual(w.wait(timeout=15), 0)
+
+    def test_release_frees_the_flock_before_the_lock_looks_free(self):
+        # Releasing must drop holder.lock while it still holds admit.lock. If the flock outlived the
+        # admit block, a waiter could see no holder, fail to take holder.lock and exit 70.
+        import contextlib, fcntl, types
+        st = types.SimpleNamespace(lockdir=os.path.join(self.base, 'locks'))
+        lk = m.NamedLock(st, 'race')
+        lk.ensure()
+        fd = os.open(lk.lockpath, os.O_RDWR | os.O_CREAT, 0o600)
+        self.assertTrue(m.try_flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB))
+        m.atomic_write_json(lk.holderpath, {'name': 'race', 'token': 't'})
+        jl = m.JobLocks.__new__(m.JobLocks)
+        jl.st, jl.taken, jl.tickets = st, {'race': (lk, 't', fd)}, {}
+        free_inside_admit = []
+        real_admit, real_event = m.lock_admit, m.lock_event
+
+        @contextlib.contextmanager
+        def spy(l):
+            with real_admit(l):
+                yield
+                probe = os.open(l.lockpath, os.O_RDWR)      # still inside admit.lock
+                try:
+                    free_inside_admit.append(m.try_flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB))
+                finally:
+                    os.close(probe)
+        m.lock_admit, m.lock_event = spy, (lambda *a, **k: None)
+        try:
+            jl.release()
+        finally:
+            m.lock_admit, m.lock_event = real_admit, real_event
+        self.assertFalse(os.path.exists(lk.holderpath))
+        self.assertEqual(free_inside_admit, [True])
 
     def test_seated_job_does_not_queue_behind_a_job_waiting_for_its_seat(self):
         """Job B (--lock db) is first in line for `db` and waits for the heavy seat that job O holds.
