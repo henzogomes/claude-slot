@@ -600,7 +600,8 @@ class Units(unittest.TestCase):
         state, start = ident
         self.assertTrue(state)
         self.assertTrue(start)
-        self.assertEqual(m.process_identity(os.getpid()), ident)    # stable
+        # the start is stable; the state letter is not (ps shows R while the process runs, S when it sleeps)
+        self.assertEqual(m.process_identity(os.getpid())[1], start)
 
     def test_owner_gone_comparisons(self):
         p = start_owner()
