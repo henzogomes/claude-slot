@@ -172,6 +172,24 @@ class GitHooks(RepoFixture, unittest.TestCase):
         self.assertTrue(g.repo_has_hooks(d))
         self.assertEqual(self.kinds('git push origin main', d), ['git push'])
 
+    def test_only_the_hooks_a_command_runs_count(self):
+        d = self.repo('pushonly', hook='pre-push')
+        self.assertTrue(g.repo_has_hooks(d))
+        self.assertFalse(g.repo_has_hooks(d, 'git commit'))
+        self.assertEqual(self.kinds('git commit -m x', d), [])          # pre-push never runs on commit
+        self.assertEqual(self.kinds('git push origin main', d), ['git push'])
+        c = self.repo('commitonly', hook='pre-commit')
+        self.assertEqual(self.kinds('git push origin main', c), [])     # no pre-push hook
+        self.assertEqual(self.kinds('git commit -m x', c), ['git commit'])
+
+    def test_no_verify_runs_no_hooks(self):
+        d = self.repo('hooked', hook='pre-commit')
+        self.assertEqual(self.kinds('git commit --no-verify -m x', d), [])
+        self.assertEqual(self.kinds('git commit -n -m x', d), [])
+        p = self.repo('pushhook', hook='pre-push')
+        self.assertEqual(self.kinds('git push --no-verify origin main', p), [])
+        self.assertEqual(self.kinds('git push -n origin main', p), ['git push'])   # -n is --dry-run on push
+
     def test_core_hooks_path_is_followed(self):
         d = self.repo('husky', hook='pre-commit', hooks_path='.husky/_')
         self.assertEqual(self.kinds('git commit -m x', d), ['git commit'])

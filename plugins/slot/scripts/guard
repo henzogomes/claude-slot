@@ -106,11 +106,18 @@ def is_slot_run(toks, slot):
 
 GIT_HOOK_KINDS = ('git commit', 'git push')
 
+# The hooks each command can run: a repository whose only hook is pre-push runs nothing on commit.
+HOOKS_RUN_BY = {
+    'git commit': ('pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit'),
+    'git push': ('pre-push',),
+}
 
-def repo_has_hooks(d):
+
+def repo_has_hooks(d, kind=None):
     """True when git would run a hook in the repository at d (an executable, non-.sample file in
     its hooks folder; `git rev-parse --git-path hooks` follows core.hooksPath and worktrees),
-    False when it has none, None when unknown (not a repo, git missing): then the guard warns."""
+    False when it has none, None when unknown (not a repo, git missing): then the guard warns.
+    With kind ('git commit' or 'git push'), only the hooks that command runs count."""
     try:
         r = subprocess.run(['git', '-C', d, 'rev-parse', '--git-path', 'hooks'], stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, universal_newlines=True, timeout=3)
@@ -125,7 +132,10 @@ def repo_has_hooks(d):
         names = os.listdir(hooks)
     except OSError:
         return False
+    wanted = HOOKS_RUN_BY.get(kind)
     for name in names:
+        if wanted is not None and name not in wanted:
+            continue
         f = os.path.join(hooks, name)
         if not name.endswith('.sample') and os.path.isfile(f) and os.access(f, os.X_OK):
             return True
@@ -174,7 +184,7 @@ def find_heavy(command, slot, cwd=None):
         kind = slot.command_kind(' '.join(toks))
         if not kind:
             continue
-        if here and kind in GIT_HOOK_KINDS and repo_has_hooks(git_dir_arg(toks, here)) is False:
+        if here and kind in GIT_HOOK_KINDS and repo_has_hooks(git_dir_arg(toks, here), kind) is False:
             continue
         if runs_light(toks, slot, here):
             continue
