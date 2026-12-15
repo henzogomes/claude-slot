@@ -1,5 +1,5 @@
 """Readable `slot status` layout (2026-12-10). In-process: formats a fabricated status dict."""
-import contextlib, importlib.machinery, importlib.util, io, os, re, sys, unittest
+import contextlib, importlib.machinery, importlib.util, io, json, os, re, subprocess, sys, unittest
 
 SLOT = os.environ.get('SLOT_BIN') or os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, 'bin', 'slot')
 loader = importlib.machinery.SourceFileLoader('slot_mod', SLOT)
@@ -42,6 +42,30 @@ def render(d, colour=False):
 
 
 class Readable(unittest.TestCase):
+    def test_header_shows_plugin_version(self):
+        d = data()
+        d['version'] = '9.8.7'
+        first = render(d).splitlines()[0]
+        self.assertTrue(first.startswith('slot 9.8.7 · '), first)
+
+    def test_old_hooks_line_lists_stale_sessions(self):
+        d = data()
+        d['version'] = '0.3.1'
+        d['stale_hooks'] = {'newest': '0.3.1', 'sessions': [
+            {'session': 'tech-debt', 'pid': 1, 'loaded': '0.3.0'}, {'session': 'merge', 'pid': 2, 'loaded': None}]}
+        second = render(d).splitlines()[1]
+        self.assertEqual(second, 'old hooks · tech-debt 0.3.0, merge (none) · restart them to load 0.3.1')
+
+    def test_no_old_hooks_line_when_all_current(self):
+        d = data()
+        d['stale_hooks'] = {'newest': '0.3.1', 'sessions': []}
+        self.assertNotIn('old hooks', render(d))
+
+    def test_version_flag_reads_plugin_json(self):
+        want = json.load(open(os.path.join(os.path.dirname(SLOT), os.pardir, '.claude-plugin', 'plugin.json')))['version']
+        p = subprocess.run([sys.executable, SLOT, '--version'], capture_output=True, text=True, timeout=20)
+        self.assertEqual(p.stdout.strip(), 'slot ' + want)
+
     def test_header_and_sections(self):
         out = render(data())
         first = out.splitlines()[0]
@@ -101,6 +125,50 @@ class Readable(unittest.TestCase):
         d = data()
         d['lanes']['heavy']['queue'][0]['label'] = 'x' * 120
         self.assertIn('…', render(d))
+
+
+
+class StaleHooks(unittest.TestCase):
+    """A session runs the newest slot installed before it started (hooks load once, at start)."""
+
+    def setUp(self):
+        import tempfile, time as _t
+        self.tmp = tempfile.mkdtemp(prefix='slot-stale-')
+        self.cache = os.path.join(self.tmp, 'cache', 'slot')
+        self.sess = os.path.join(self.tmp, 'sessions')
+        os.makedirs(self.sess)
+        for v in ('0.9.0', '0.10.0'):           # 0.10.0 sorts above 0.9.0 by number, not by text
+            os.makedirs(os.path.join(self.cache, v, '.claude-plugin'))
+            with open(os.path.join(self.cache, v, '.claude-plugin', 'plugin.json'), 'w') as f:
+                json.dump({'name': 'slot', 'version': v}, f)
+            _t.sleep(0.05)
+        self.root = os.path.join(self.cache, '0.10.0')
+        self.at = dict(m.installed_versions(self.root))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def session(self, pid, name, started):
+        with open(os.path.join(self.sess, '%d.json' % pid), 'w') as f:
+            json.dump({'pid': pid, 'name': name, 'startedAt': int(started * 1000)}, f)
+
+    def test_sessions_classified_by_start_time(self):
+        self.assertEqual(list(self.at), ['0.9.0', '0.10.0'])
+        self.session(11, 'before-all', self.at['0.9.0'] - 60)
+        self.session(12, 'on-old', (self.at['0.9.0'] + self.at['0.10.0']) / 2)
+        self.session(13, 'current', self.at['0.10.0'] + 60)
+        self.session(14, 'dead', self.at['0.9.0'] - 60)
+        r = m.stale_hook_sessions(self.root, self.sess, alive=lambda pid: pid != 14)
+        self.assertEqual(r['newest'], '0.10.0')
+        self.assertEqual([(x['session'], x['loaded']) for x in r['sessions']],
+                         [('before-all', None), ('on-old', '0.9.0')])
+
+    def test_one_version_or_no_cache_means_unknown(self):
+        import shutil
+        shutil.rmtree(os.path.join(self.cache, '0.9.0'))
+        self.assertIsNone(m.stale_hook_sessions(self.root, self.sess, alive=lambda pid: True))
+        self.assertIsNone(m.stale_hook_sessions(os.path.join(self.tmp, 'nowhere', 'x'), self.sess))
 
 
 if __name__ == '__main__':

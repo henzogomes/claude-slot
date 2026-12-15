@@ -468,7 +468,7 @@ class TestSlot(SlotTestCase):
         rc, out, err = self.finish(self.slot('status', '--json'))
         self.assertEqual(rc, 0, err)
         data = json.loads(out)
-        self.assertEqual(set(data), {'holder', 'queue', 'overdue', 'state_dir', 'lanes', 'locks'})   # v2: +lanes
+        self.assertEqual(set(data), {'holder', 'queue', 'overdue', 'state_dir', 'lanes', 'locks', 'version', 'stale_hooks'})   # v2: +lanes
         self.assertEqual(data['state_dir'], os.path.abspath(self.state))
         self.assertFalse(data['overdue'])
         hd = data['holder']
@@ -941,7 +941,7 @@ class TestSlotV2(SlotTestCase):
         self.wait_queue(1)
         self.wait_light_queue(1)
         data = self.status('--json')
-        self.assertEqual(set(data), {'holder', 'queue', 'overdue', 'state_dir', 'lanes', 'locks'})
+        self.assertEqual(set(data), {'holder', 'queue', 'overdue', 'state_dir', 'lanes', 'locks', 'version', 'stale_hooks'})
         self.assertEqual(set(data['lanes']), {'heavy', 'light'})
         self.assertTrue(set(data['lanes']['heavy']) >= {'holder', 'queue', 'overdue'})   # v3: additive keys
         self.assertTrue(set(data['lanes']['light']) >= {'holder', 'queue', 'overrun'})   # v4: additive keys

@@ -461,7 +461,7 @@ class Locks(unittest.TestCase):
         self.spawn(['lock', 'acquire', 'browser', '--label', 'next one'], self.env(b))
         self.assertTrue(wait_for(lambda: len(self.waiters('browser')) == 1))
         st = json.loads(self.slot(['status', '--json'], self.env()).stdout)
-        self.assertEqual(set(st), {'holder', 'queue', 'overdue', 'state_dir', 'lanes', 'locks'})
+        self.assertEqual(set(st), {'holder', 'queue', 'overdue', 'state_dir', 'lanes', 'locks', 'version', 'stale_hooks'})
         lk = st['locks'][0]
         self.assertEqual((lk['name'], lk['holder']['session'], lk['waiters'][0]['session']),
                          ('browser', 'sess-a', 'sess-b'))

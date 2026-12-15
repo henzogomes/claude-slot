@@ -30,7 +30,7 @@ class Live(unittest.TestCase):
         p = subprocess.run([sys.executable, SLOT, 'status', '--no-color'], capture_output=True, text=True,
                            timeout=20, env=CHILD_ENV)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(p.stdout.count('slot · '), 1)
+        self.assertEqual(len(re.findall(r'(?m)^slot( \S+)? · ', p.stdout)), 1)
         self.assertNotIn('refreshing every', p.stdout)
 
     def test_terminal_refreshes_and_ctrl_c_exits_clean(self):
@@ -70,7 +70,7 @@ class Live(unittest.TestCase):
         finally:
             os.close(fd)
         t = re.sub(r'\x1b\[[0-9;]*m', '', out.decode('utf-8', 'replace'))
-        self.assertEqual(t.count('slot · '), 1)
+        self.assertEqual(len(re.findall(r'(?m)^slot( \S+)? · ', t)), 1)
         self.assertNotIn('refreshing every', t)
 
 

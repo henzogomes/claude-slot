@@ -101,6 +101,9 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
    Sessions that were already open keep running the old version until they are restarted (the
    old version's folder stays in the plugin cache for a while, and their `PATH` still points at
    it), so restart every open session after an update.
+   `slot status` lists those sessions on an `old hooks` line under its header, with the version
+   each one loaded (worked out from when it started and when each version was installed). A
+   session that ran `/reload-plugins` instead of restarting may still be listed there.
 
 8. **Uninstalling.** `/plugin uninstall slot@claude-slot` (and, if you like,
    `/plugin marketplace remove claude-slot`). The queue state and job log in
@@ -128,6 +131,7 @@ slot run --label "push feature/x" -- git push origin feature/x
 slot status            # live view in a terminal; one snapshot otherwise (--once forces it)
 slot stats --since 24h # waits per lane, session and kind of job; light-lane candidates
 slot log --tail 20     # the last finished jobs
+slot --version         # the plugin version this slot runs (also on the status header)
 ```
 
 Rules of thumb (the SessionStart hook gives sessions the same list):

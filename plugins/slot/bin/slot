@@ -58,7 +58,84 @@ EXIT_INTERNAL = 70
 EXIT_TIMEOUT = 124
 EXIT_OWNER_GONE = 69   # the session that queued the job ended before its turn; the job was not run
 TICKET_RE = re.compile(r'^\d{20}-\d+\.json$')
-SLOT_VERSION = 4
+SLOT_VERSION = 4   # ticket/protocol format version, not the plugin release (see plugin_version)
+
+
+def plugin_version():
+    """The plugin release this copy of slot belongs to, read from ../.claude-plugin/plugin.json
+    next to bin/. None when that file is missing or unreadable (a loose copy of the script)."""
+    try:
+        here = os.path.dirname(os.path.realpath(__file__))
+        with open(os.path.join(here, os.pardir, '.claude-plugin', 'plugin.json')) as f:
+            v = json.load(f).get('version')
+        return v if isinstance(v, str) and v else None
+    except Exception:
+        return None
+
+
+def _version_key(v):
+    return tuple(int(x) if x.isdigit() else 0 for x in re.split(r'[.+-]', v))
+
+
+def installed_versions(plugin_root=None):
+    """[(version, installed_at)] for every copy of this plugin in the plugin cache, oldest install first.
+    Claude Code keeps one folder per version next to this one (.../slot/<version>/); installed_at is the
+    folder's creation time (macOS), else the folder's mtime (set when the install filled it). [] when this copy is not in such a cache."""
+    try:
+        root = plugin_root or os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir))
+        parent = os.path.dirname(root)
+        out = []
+        for name in os.listdir(parent):
+            d = os.path.join(parent, name)
+            pj = os.path.join(d, '.claude-plugin', 'plugin.json')
+            try:
+                with open(pj) as f:
+                    meta = json.load(f)
+                if meta.get('name') != 'slot' or meta.get('version') != name:
+                    continue
+                st_d = os.stat(d)
+                at = getattr(st_d, 'st_birthtime', None) or st_d.st_mtime
+            except (OSError, ValueError, AttributeError):
+                continue
+            out.append((name, at))
+        return sorted(out, key=lambda x: x[1])
+    except OSError:
+        return []
+
+
+def stale_hook_sessions(plugin_root=None, sessions_dir=None, alive=None):
+    """Sessions whose hooks are older than the newest installed slot. A session loads its plugin hooks
+    once, at start, so it runs the newest version installed before it started until it restarts.
+    Returns {'newest': v, 'sessions': [{'session', 'pid', 'loaded'}]} (loaded None = slot was not
+    installed yet when it started), or None when that can't be told (no plugin cache, one version)."""
+    vers = installed_versions(plugin_root)
+    if len(vers) < 2:
+        return None
+    newest = max(vers, key=lambda x: _version_key(x[0]))[0]
+    alive = alive or pid_alive
+    sdir = sessions_dir or claude_sessions_dir()
+    rows = []
+    try:
+        names = sorted(os.listdir(sdir))
+    except OSError:
+        return None
+    for fn in names:
+        if not fn.endswith('.json'):
+            continue
+        try:
+            with open(os.path.join(sdir, fn)) as f:
+                d = json.load(f)
+            pid, started = int(d.get('pid')), float(d.get('startedAt')) / 1000.0
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        if not alive(pid):
+            continue
+        before = [v for v, at in vers if at <= started]
+        loaded = max(before, key=_version_key) if before else None
+        if loaded != newest:
+            rows.append({'session': d.get('name') or (d.get('sessionId') or str(pid))[:8],
+                         'pid': pid, 'loaded': loaded})
+    return {'newest': newest, 'sessions': rows}
 LIGHT_V = 4    # light tickets written before v4 (no v, or v < 4) only know light seat 1
 
 # --uses inference from the cwd (v3): the `uses` cwd markers come from the user rules file (see
@@ -4826,7 +4903,7 @@ def build_status(st):
     except Exception:
         pass
     return {'holder': hv['holder'], 'queue': hv['queue'], 'overdue': hv['overdue'],
-            'state_dir': st.dir,
+            'state_dir': st.dir, 'version': plugin_version(), 'stale_hooks': stale_hook_sessions(),
             'lanes': {'heavy': hv, 'light': lv},
             'locks': name_lock_sessions(locks_status(st, now))}
 
@@ -5103,7 +5180,8 @@ def print_readable(data):
         if running >= cap:
             return c('93', '%d/%d busy' % (running, cap))
         return c('92', '%d/%d free' % (running, cap)) if running == 0 else c('96', '%d/%d' % (running, cap))
-    head = [c('1', 'slot'), time.strftime('%a %H:%M'),
+    ver = data.get('version')
+    head = [c('1', 'slot') + (' ' + c('2', ver) if ver else ''), time.strftime('%a %H:%M'),
             c('1;35', 'heavy') + ' ' + lane_state(hv['running'], hv['heavy_max'])]
     if 'light_max' in lv:
         head.append(c('1;36', 'light') + ' ' + lane_state(lv['running'], lv['light_max']))
@@ -5114,6 +5192,13 @@ def print_readable(data):
     if pr and pr.get('mem_pressure') is not None and pr['mem_pressure'] > 1:
         head.append(c('91', 'memory %s' % MEM_LEVEL_NAMES.get(pr['mem_pressure'], pr['mem_pressure'])))
     print(' · '.join(head))
+    sh = data.get('stale_hooks') or {}
+    if sh.get('sessions'):
+        ss = sh['sessions']
+        names = ', '.join('%s %s' % (r['session'], r['loaded'] or '(none)') for r in ss[:6])
+        if len(ss) > 6:
+            names += ', +%d more' % (len(ss) - 6)
+        print(c('93', 'old hooks') + ' · ' + names + ' · ' + c('2', 'restart them to load %s' % sh['newest']))
 
     # RUNNING: every seated holder, both lanes
     rows = []
@@ -5590,6 +5675,7 @@ def build_parser():
     p = argparse.ArgumentParser(
         prog='slot', formatter_class=argparse.RawDescriptionHelpFormatter,
         description='Machine-wide job queue: one heavy job at a time (two only when <state dir>/heavy_max allows it and at most one uses containers), plus up to two light jobs alongside.', epilog=HELP_EPILOG)
+    p.add_argument('--version', action='version', version='slot %s' % (plugin_version() or 'unknown'))
     sub = p.add_subparsers(dest='command')
     r = sub.add_parser('run', help='queue, then run CMD', description='slot run [opts] -- CMD [ARGS...]')
     r.add_argument('--label')

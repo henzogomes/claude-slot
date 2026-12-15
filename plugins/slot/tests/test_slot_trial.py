@@ -90,7 +90,7 @@ class TestPairing(Trial):
         self.assertEqual(sorted(h['seat'] for h in hv['holders']), [1, 2])
         self.assertEqual([h['uses'] for h in hv['holders']], ['host', 'host'])
         self.assertEqual(data['holder']['label'], 'A')            # legacy key = oldest holder
-        self.assertEqual(set(data), {'holder', 'queue', 'overdue', 'state_dir', 'lanes', 'locks'})
+        self.assertEqual(set(data), {'holder', 'queue', 'overdue', 'state_dir', 'lanes', 'locks', 'version', 'stale_hooks'})
         out = self.status()
         self.assertIn("holder: 'A'", out)
         self.assertIn("holder 2: 'B'", out)

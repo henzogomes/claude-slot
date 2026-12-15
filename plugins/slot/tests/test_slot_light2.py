@@ -105,7 +105,7 @@ class TestTwoLightSeats(Light2):
         self.assertEqual(sorted(h['seat'] for h in lt['holders']), [1, 2])
         self.assertEqual(lt['holder']['label'], 'L1')               # legacy key = oldest holder
         self.assertEqual((lt['running'], lt['light_max'], lt['light_max_src']), (2, 2, 'default'))
-        self.assertEqual(set(data), {'holder', 'queue', 'overdue', 'state_dir', 'lanes', 'locks'})
+        self.assertEqual(set(data), {'holder', 'queue', 'overdue', 'state_dir', 'lanes', 'locks', 'version', 'stale_hooks'})
         out = self.status()
         for s in ("light holder: 'L1'", "light holder 2: 'L2'", 'seat 2',
                   'light lane: 2 running, light max 2 (default), 0 parked'):
