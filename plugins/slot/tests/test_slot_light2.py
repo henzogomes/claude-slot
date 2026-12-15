@@ -267,7 +267,8 @@ class TestSeatRelease(Light2):
         p = self.parent(self.flag('N'), env=env)
         self.wait_event('S', 'P')
         self.wait_queue(1)                                            # N queued on the heavy lane
-        data = self.wait_status(lambda d: self.lt(d)['parked'], env=env)
+        # wait for the settled state: the parked entry can appear one status read before the seat count drops
+        data = self.wait_status(lambda d: self.lt(d)['parked'] and self.lt(d)['running'] == 0, env=env)
         lt = self.lt(data)
         self.assertEqual((lt['running'], lt['holder']), (0, None))
         self.assertEqual((lt['parked'][0]['label'], lt['parked'][0]['seat_was'],
