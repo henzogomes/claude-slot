@@ -5,6 +5,7 @@
 <title>Muitos agentes, um notebook</title>
 <meta name="claude:search" content="Uma apresentação em inglês e português, com um seletor EN/PT, sobre o slot, um plugin open source do Claude Code que funciona como fila de jobs da máquina inteira: testes, builds e pushes rodam um de cada vez enquanto várias sessões e agentes trabalham em paralelo. Os slides passam para o lado como uma palestra, com animações de fila, núcleos de CPU, um antes e depois e um terminal simulado do slot status numa janela de macOS.">
 <meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preload" href="wallpaper.jpg" as="image">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Condensed:wght@700;800&family=Instrument+Sans:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -226,7 +227,7 @@ dialog.view .menubar{position:fixed;left:0;right:0;top:0;height:28px;display:fle
 .batt{display:flex;align-items:center;gap:6px}
 .clock{font-variant-numeric:tabular-nums}
 @media(max-width:700px){.mleft span:not(.apple){display:none}.batt span{display:none}}
-dialog.view::backdrop{background:#05070c url(wallpaper.jpg) center/cover no-repeat}
+dialog.view::backdrop{background:#05070c center/cover no-repeat}
 .win{display:flex;flex-direction:column;height:min(820px,calc(100svh - 96px));border-radius:12px;overflow:hidden;background:rgba(30,30,46,.86);border:1px solid #ffffff2e;box-shadow:0 30px 80px -20px #000c,0 0 0 .5px #000}
 .titlebar{flex:none;position:relative;height:30px;display:flex;align-items:center;justify-content:center;background:rgba(58,58,72,.92);border-bottom:1px solid #00000059}
 .lights{position:absolute;left:12px;top:0;bottom:0;display:flex;align-items:center;gap:8px}
@@ -485,6 +486,10 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
 </nav>
 
 <script>
+/* Firefox/Zen resolve a relative url() inside ::backdrop against file:///, so the wallpaper is set with an absolute URL */
+{ const st = document.createElement('style'); st.textContent = 'dialog.view::backdrop{background-image:url("' + new URL('wallpaper.jpg', document.baseURI).href + '")}'; document.head.appendChild(st); }
+</script>
+<script>
 function makeSim(el) {
   // A simulated `slot status`: 1 heavy seat, 2 light seats, shortest estimate first,
   // a heavy job that waited 40 s goes ahead (the real rule is 10 min), batch jobs last.
@@ -603,7 +608,7 @@ function makeSim(el) {
     L.push(`<b>RECENTLY FINISHED</b> <span style="color:${C.dim}">· last ${st.done.length}</span>`);
     L.push('  ' + c('ended', 7, C.dim) + c('session', 14, C.dim) + c('job', 31, C.dim) + c('lane', 7, C.dim) + c('result', 8, C.dim) + c('waited', 7, C.dim, {r: 1}) + c('ran', 6, C.dim, {r: 1}) + c('peak mem', 10, C.dim, {r: 1}) + c('peak cpu', 10, C.dim, {r: 1}));
     st.done.forEach(([s, job, lane, res, w, r, mem, cpu, at]) => L.push('  ' + c(at, 7, C.dim) + sess(s) + c(job, 31) + c(lane, 7, C[lane]) + c(res, 8, res === 'ok' ? C.ok : C.bad) + c(dur(w), 7, null, {r: 1}) + c(dur(r), 6, null, {r: 1}) + c(mem, 10, null, {r: 1}) + c(cpu, 10, null, {r: 1})));
-    L.push('', `<span style="color:${C.dim}">refreshing every 1s · simulação, jobs inventados · Esc para fechar</span>`);
+    L.push('', `<span style="color:${C.dim}">refreshing every 1s · simulation, made-up jobs · Esc to close</span>`);
     el.innerHTML = L.join('\n');
   };
   reset(); draw();
