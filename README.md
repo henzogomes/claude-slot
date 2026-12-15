@@ -183,7 +183,8 @@ slot lock status                                      # held locks, owners, wait
   with its seat. A job that already holds a seat (a nested `slot run --lock` inside a job) never
   queues behind other waiters, only behind the current holder, so the lanes cannot deadlock on a lock.
   Several `--lock` options are taken together, in name order.
-- Names: 1-64 letters, digits, `.`, `_` or `-`, starting with a letter or digit.
+- Names: 1-64 lowercase letters, digits, `.`, `_` or `-`, starting with a letter or digit
+  (lowercase only, so a name means the same lock on case-insensitive macOS volumes and on Linux).
 
 `slot --help` (NAMED LOCKS) has the details and the limits.
 

@@ -373,7 +373,7 @@ SESSION WATCH (the session that started the job)
 NAMED LOCKS (0.2.0)
   Lanes decide how many jobs run at once; a named lock gives ONE owner at a time a resource the
   lanes know nothing about: a browser profile, a dev server port, a test database. Names: 1-64
-  letters, digits, `.`, `_` or `-`, starting with a letter or digit (anything else: exit 2).
+  lowercase letters, digits, `.`, `_` or `-`, starting with a letter or digit (anything else: exit 2).
   Each lock has its own waiting line, served first come, first served.
     slot run --lock browser -- npx playwright test
       The job holds the lock exactly while CMD runs. Several --lock options are taken together, in
@@ -3490,12 +3490,12 @@ def keep_awake_failed(p):
 # A lease lives while its owner (the Claude Code session, else the shell that ran `slot lock acquire`)
 # lives and its max hold has not passed; whoever looks at the lock next removes a dead holder.
 
-LOCK_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+LOCK_NAME_RE = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}')    # lowercase: macOS volumes ignore case, Linux does not
 LOCK_MAX_HOLD_DEFAULT = 7200.0
 
 
 def lock_name_ok(name):
-    return isinstance(name, str) and LOCK_NAME_RE.match(name) is not None
+    return isinstance(name, str) and LOCK_NAME_RE.fullmatch(name) is not None
 
 
 class NamedLock(object):
@@ -3854,18 +3854,23 @@ class JobLocks(object):
     def release(self):
         for name in list(self.taken):
             lk, token, fd = self.taken.pop(name)
+            closed = False
             try:
                 with lock_admit(lk):
                     h = read_json(lk.holderpath)
                     if isinstance(h, dict) and h.get('token') == token:
                         os.unlink(lk.holderpath)
                         lock_event(self.st, 'released', lk, h)
+                    # still under admit.lock: nobody can see the lock free while this flock is held
+                    os.close(fd)
+                    closed = True
             except Exception:
                 pass
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+            if not closed:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         for name in list(self.tickets):
             drop_lock_ticket(self.tickets.pop(name))
 
@@ -4061,7 +4066,7 @@ def cmd_lock(args):
     if args.lock_cmd == 'status':
         return cmd_lock_status(st, args)
     if not lock_name_ok(args.name):
-        say('invalid lock name %r: 1-64 letters, digits, `.`, `_` or `-`, not starting with `.`, `_` or `-`'
+        say('invalid lock name %r: 1-64 lowercase letters, digits, `.`, `_` or `-`, not starting with `.`, `_` or `-`'
             % args.name)
         return 2
     lk = NamedLock(st, args.name)
@@ -4079,7 +4084,7 @@ def cmd_run(args):
     locks = sorted(set(args.locks or []))
     bad = [n for n in locks if not lock_name_ok(n)]
     if bad:
-        say('invalid lock name %r: 1-64 letters, digits, `.`, `_` or `-`, not starting with `.`, `_` or `-`'
+        say('invalid lock name %r: 1-64 lowercase letters, digits, `.`, `_` or `-`, not starting with `.`, `_` or `-`'
             % bad[0])
         return 2
     code, msg = resolve_exec(cmd)
