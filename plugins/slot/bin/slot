@@ -288,6 +288,12 @@ RULES FILE
   refuse      commands that would fail at once: slot prints NOT QUEUED + message and exits 2
               without queueing. argv[0] = the base name of a word of the command line (the first
               such word); every later word must appear after it in the same simple command.
+  browser_lock  the plugin's browser-lock hook: browser tools of MCP servers take a named lock
+              for their session (see the README, "Browser lock"). false = off; an object sets
+              any of "tools" (regular expressions searched in the tool name; default
+              ["^mcp__.+__browser_[A-Za-z0-9_]+$"]), "close" (the tools that release it; default
+              ["__browser_close$"]), "lock" (default "browser") and "max_wait" (seconds a call
+              waits for the lock before it is denied, 0-600, default 600).
 
 STATE LAYOUT (<state dir>, default ~/.claude/state/slot)
   heavy lane seat 1 (unchanged since v1): queue/, holder.lock, holder.json
@@ -3202,9 +3208,16 @@ def append_log(st, rec):
 # --help): $SLOT_RULES, else ${XDG_CONFIG_HOME:-~/.config}/slot/rules.json. A missing file means no
 # extra rules. A malformed file prints one warning on stderr and adds no rules; it never stops a job.
 
-RULES_EMPTY = {'uses': {'host': (), 'containers': ()}, 'auto_light': (), 'refuse': ()}
+# The plugin's browser-lock hook (scripts/browser-lock): which MCP tools drive a browser, which one
+# closes it, the lock they take and how long a call waits for it. `"browser_lock": false` = off.
+BROWSER_LOCK_DEFAULT = {'enabled': True, 'tools': (r'^mcp__.+__browser_[A-Za-z0-9_]+$',),
+                        'close': (r'__browser_close$',), 'lock': 'browser', 'max_wait': 600.0}
+BROWSER_LOCK_MAX_WAIT = 600.0          # the hook's own timeout (hooks.json) is 660 s
+RULES_EMPTY = {'uses': {'host': (), 'containers': ()}, 'auto_light': (), 'refuse': (),
+               'browser_lock': BROWSER_LOCK_DEFAULT}
 _rules_cache = {}
 _rules_warned = set()
+_rules_errors = {}
 
 
 def rules_path():
@@ -3221,6 +3234,46 @@ def _rule_words(v, where):
     return tuple(v)
 
 
+def _rule_patterns(v, where):
+    words = _rule_words(v, where)
+    for w in words:
+        try:
+            re.compile(w)
+        except re.error as e:
+            raise ValueError('%s: %r is not a valid regular expression (%s)' % (where, w, e))
+    return words
+
+
+def parse_browser_lock(v):
+    """The `browser_lock` rule: false (off), true (the defaults) or an object with any of tools,
+    close (lists of regular expressions, searched in the tool name), lock (a lock name) and
+    max_wait (seconds, 0-600). Raises ValueError."""
+    if v is False:
+        return dict(BROWSER_LOCK_DEFAULT, enabled=False)
+    if v is True:
+        return BROWSER_LOCK_DEFAULT
+    if not isinstance(v, dict):
+        raise ValueError('"browser_lock" must be false, true or an object')
+    bad = [k for k in v if k not in ('tools', 'close', 'lock', 'max_wait') and not k.startswith(('_', '$'))]
+    if bad:
+        raise ValueError('unknown key %r in "browser_lock"' % bad[0])
+    out = dict(BROWSER_LOCK_DEFAULT)
+    for k in ('tools', 'close'):
+        if k in v:
+            out[k] = _rule_patterns(v[k], '"browser_lock.%s"' % k)
+    if 'lock' in v:
+        if not lock_name_ok(v['lock']):
+            raise ValueError('"browser_lock.lock" must be a lock name (lowercase letters, digits, . _ -)')
+        out['lock'] = v['lock']
+    if 'max_wait' in v:
+        w = v['max_wait']
+        if isinstance(w, bool) or not isinstance(w, (int, float)) or not 0 <= w <= BROWSER_LOCK_MAX_WAIT:
+            raise ValueError('"browser_lock.max_wait" must be a number of seconds from 0 to %d'
+                             % BROWSER_LOCK_MAX_WAIT)
+        out['max_wait'] = float(w)
+    return out
+
+
 def parse_rules(obj):
     """Validated rules (the RULES_EMPTY shape) from the parsed JSON. Raises ValueError with a short
     reason. Keys starting with `_` or `$` are comments and ignored; any other unknown key is an
@@ -3231,8 +3284,9 @@ def parse_rules(obj):
         bad = [k for k in d if k not in allowed and not k.startswith(('_', '$'))]
         if bad:
             raise ValueError('unknown key %r in %s' % (bad[0], where))
-    keys(obj, ('uses', 'auto_light', 'refuse'), 'the top level')
-    out = {'uses': {'host': (), 'containers': ()}, 'auto_light': [], 'refuse': []}
+    keys(obj, ('uses', 'auto_light', 'refuse', 'browser_lock'), 'the top level')
+    out = {'uses': {'host': (), 'containers': ()}, 'auto_light': [], 'refuse': [],
+           'browser_lock': parse_browser_lock(obj.get('browser_lock', True))}
     uses = obj.get('uses', {})
     keys(uses, ('host', 'containers'), '"uses"')
     for k in ('host', 'containers'):
@@ -3272,6 +3326,7 @@ def load_rules():
         return RULES_EMPTY
     key = (path, info.st_mtime_ns, info.st_size)
     if key not in _rules_cache:
+        _rules_errors.clear()
         try:
             with open(path, 'r') as f:
                 rules = parse_rules(json.load(f))
@@ -3279,10 +3334,28 @@ def load_rules():
             if path not in _rules_warned:
                 _rules_warned.add(path)
                 say('rules file %s ignored (%s); running with the built-in rules only' % (path, e))
+            _rules_errors[key] = 'rules file %s ignored (%s)' % (path, e)
             rules = RULES_EMPTY
         _rules_cache.clear()
         _rules_cache[key] = rules
     return _rules_cache[key]
+
+
+def rules_error():
+    """Why the rules file in effect is ignored (a short text), or None when it is valid or missing."""
+    load_rules()
+    path = rules_path()
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return _rules_errors.get((path, info.st_mtime_ns, info.st_size))
+
+
+def browser_lock_config():
+    """The browser-lock rule in effect (BROWSER_LOCK_DEFAULT when the rules file is missing,
+    leaves it out, or is malformed)."""
+    return load_rules().get('browser_lock') or BROWSER_LOCK_DEFAULT
 
 
 def rule_auto_light_kind(toks, cwd):

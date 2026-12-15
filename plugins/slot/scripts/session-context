@@ -26,10 +26,39 @@ slot (machine-wide job queue) is installed. Rules for this session:
 - Exit 124 = --max-wait expired, 70 = slot internal error. In both cases nothing ran: never
   run the command outside the queue instead.
 - `slot status` shows holders and the queue; `slot stats` analyses past waits.
-- A shared resource (browser, dev server, test DB): `slot run --lock <name> -- <cmd>` for one
+- A shared resource (dev server, test DB): `slot run --lock <name> -- <cmd>` for one
   command; across many tool calls `slot lock acquire <name>` ... `slot lock release <name>`.
-- To stop a job, stop the PID of its slot wrapper (never kill by name or pattern).
+{browser}- To stop a job, stop the PID of its slot wrapper (never kill by name or pattern).
 - Brief these same rules into every sub-agent that runs tests, commits or pushes."""
+
+
+BROWSER = """\
+- Browser tools of MCP servers take the `{lock}` lock for this session on their own (others wait).
+  When done with the browser, call its close tool (e.g. browser_close) so other sessions can use it.
+"""
+
+
+def browser_line(argv):
+    """The browser-lock line, with the lock name from the rules file; empty when the rules file turns
+    the hook off. Any error = the default line."""
+    try:
+        import contextlib
+        import importlib.machinery
+        import importlib.util
+        import io
+        own = argv[1] if len(argv) > 1 else os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'slot')
+        loader = importlib.machinery.SourceFileLoader('slot_for_session_context', own)
+        spec = importlib.util.spec_from_loader('slot_for_session_context', loader)
+        mod = importlib.util.module_from_spec(spec)
+        with contextlib.redirect_stderr(io.StringIO()):
+            loader.exec_module(mod)
+            cfg = mod.browser_lock_config()
+        if not cfg['enabled']:
+            return ''
+        return BROWSER.format(lock=cfg['lock'])
+    except Exception:
+        return BROWSER.format(lock='browser')
 
 
 def find_slot(argv):
@@ -42,7 +71,7 @@ def find_slot(argv):
 
 
 def main(argv):
-    text = RULES if find_slot(argv) else (
+    text = RULES.format(browser=browser_line(argv)) if find_slot(argv) else (
         'slot (machine-wide job queue): the `slot` command was not found on PATH, so the queue '
         'rules do not apply in this session; run `/slot:doctor` to check the plugin.')
     sys.stdout.write(json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart',

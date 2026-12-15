@@ -31,8 +31,25 @@ class SessionContext(unittest.TestCase):
         self.assertLessEqual(len(text.splitlines()), 25)
         for must in ('slot run --label "<what>" --est <secs> -- <real command>', 'run_in_background',
                      '--weight light', '--class batch', '--urgent', '124', '70', 'slot status',
-                     'slot stats', 'PID of its slot wrapper', 'sub-agent', 'never a wrapper script'):
+                     'slot stats', 'PID of its slot wrapper', 'sub-agent', 'never a wrapper script',
+                     'take the `browser` lock', 'close tool'):
             self.assertIn(must, text)
+
+    def rules_env_run(self, rules):
+        d = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
+        p = os.path.join(d, 'rules.json')
+        with open(p, 'w') as f:
+            json.dump(rules, f)
+        env = dict(os.environ, PATH=self.empty, SLOT_RULES=p)
+        r = subprocess.run([sys.executable, SCRIPT, SLOT], input='{}', env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, universal_newlines=True, timeout=30)
+        self.assertEqual((r.returncode, r.stderr), (0, ''))
+        return json.loads(r.stdout)['hookSpecificOutput']['additionalContext']
+
+    def test_browser_line_follows_the_rules_file(self):
+        self.assertNotIn('Browser tools', self.rules_env_run({'browser_lock': False}))
+        self.assertIn('take the `pw` lock', self.rules_env_run({'browser_lock': {'lock': 'pw'}}))
+        self.assertIn('take the `browser` lock', self.rules_env_run({'browser_lock': 'bad'}))
 
     def test_slot_found_on_path(self):
         d = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
@@ -51,10 +68,11 @@ class SessionContext(unittest.TestCase):
         self.assertIn('not found', text)
 
     def test_executable_bits(self):
-        for p in (SCRIPT, os.path.join(PLUGIN, 'scripts', 'guard'), os.path.join(PLUGIN, 'scripts', 'probe-report'), SLOT):
+        for p in (SCRIPT, os.path.join(PLUGIN, 'scripts', 'guard'), os.path.join(PLUGIN, 'scripts', 'probe-report'),
+                  os.path.join(PLUGIN, 'scripts', 'browser-lock'), SLOT):
             self.assertTrue(os.stat(p).st_mode & stat.S_IXUSR, p)
 
-    def test_hooks_json_wires_both_hooks(self):
+    def test_hooks_json_wires_the_hooks(self):
         with open(os.path.join(PLUGIN, 'hooks', 'hooks.json')) as f:
             hooks = json.load(f)['hooks']
         ss = hooks['SessionStart'][0]
@@ -64,6 +82,16 @@ class SessionContext(unittest.TestCase):
         self.assertEqual(pre['matcher'], 'Bash')
         self.assertIn('${CLAUDE_PLUGIN_ROOT}/scripts/guard', pre['hooks'][0]['command'])
         self.assertIn('${CLAUDE_PLUGIN_ROOT}/bin/slot', pre['hooks'][0]['command'])
+        # the browser lock: every MCP tool, filtered inside the script; the timeout is above the wait
+        for event in ('PreToolUse', 'PostToolUse'):
+            entry = [e for e in hooks[event] if e['matcher'] == 'mcp__.*']
+            self.assertEqual(len(entry), 1, event)
+            h = entry[0]['hooks'][0]
+            self.assertIn('${CLAUDE_PLUGIN_ROOT}/scripts/browser-lock', h['command'])
+            self.assertIn('${CLAUDE_PLUGIN_ROOT}/bin/slot', h['command'])
+        pre_timeout = [e for e in hooks['PreToolUse'] if e['matcher'] == 'mcp__.*'][0]['hooks'][0]['timeout']
+        self.assertGreaterEqual(pre_timeout, 660)
+        self.assertEqual(set(hooks), {'SessionStart', 'PreToolUse', 'PostToolUse'})
 
 
 if __name__ == '__main__':
