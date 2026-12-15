@@ -208,10 +208,15 @@ plugin prevents that with a PreToolUse and a PostToolUse hook on MCP tools, with
 
 - **Close the browser when you are done.** The lock is released when the browser's close tool
   succeeds, so a session that leaves its browser open keeps other sessions waiting. The startup
-  message tells every session this. A lease also frees itself when its session ends (see
-  [When a session ends](#when-a-session-ends)) and after its maximum hold, 2 hours by default
-  (`SLOT_LOCK_MAX_HOLD`), counted from the last browser call: every browser call renews it, so long
-  browser work keeps the lock, while a forgotten browser frees it 2 hours after its last use.
+  message tells every session this.
+- **`max_hold` is an idle timeout.** Every browser call renews the lease, so the maximum hold
+  (`max_hold`, default 7200 seconds = 2 hours, or `SLOT_LOCK_MAX_HOLD`) counts from the session's
+  last browser call, not from the first: long browser work keeps the lock. A session that forgets
+  to close the browser keeps other sessions waiting until it ends (see
+  [When a session ends](#when-a-session-ends)) or until `max_hold` has passed since its last browser
+  call. A shorter `max_hold` frees the *lock* sooner, but not the browser profile: the forgetful
+  session's MCP server still has the profile open, so the next session gets "Browser is already in
+  use" from the browser server instead of waiting its turn.
 - **The lease belongs to the session**, not to the hook process: Claude Code gives hooks the
   session's `CLAUDE_PID`, as it does for Bash commands (without it, the hook takes the nearest parent
   process that has a Claude Code session file). A session therefore never waits for its own
@@ -227,7 +232,8 @@ plugin prevents that with a PreToolUse and a PostToolUse hook on MCP tools, with
   browser can keep running; so there is none.
 - `slot status` and `slot lock status` show the lease like any other (label
   `<project>: browser tools (<server>)`).
-- It costs about 70 ms per MCP tool call.
+- It costs about 50 ms per MCP tool call whose name has no `__browser_` while the rules file has no
+  `browser_lock` key (bin/slot is not loaded then), and about 70 ms otherwise.
 
 The [rules file](#rules-file)'s `browser_lock` key changes which tools count and the lock they take,
 or turns the hook off:
@@ -238,7 +244,8 @@ or turns the hook off:
     "tools": ["^mcp__.+__browser_[A-Za-z0-9_]+$", "^mcp__chrome-devtools__"],
     "close": ["__browser_close$", "__close_page$"],
     "lock": "browser",
-    "max_wait": 600
+    "max_wait": 600,
+    "max_hold": 7200
   }
 }
 ```
@@ -249,6 +256,22 @@ or turns the hook off:
 | `close` | `["__browser_close$"]` | Which browser tools release the lock (after they succeed). |
 | `lock` | `"browser"` | The lock's name. Use one name per browser profile that sessions share. |
 | `max_wait` | `600` | Seconds a browser call waits for the lock before it is denied (0-600; the hook's own timeout is 660). |
+| `max_hold` | `7200` (or `SLOT_LOCK_MAX_HOLD`) | The lease's maximum hold in seconds (60-86400), counted from the last browser call: an idle timeout (see above). |
+
+**One lock for every browser server, by default.** The default pattern matches the `browser_*` tools
+of *every* MCP server, and they all share the single lock `browser`. That is right when the servers
+use the same browser profile. Two servers with separate profiles, or a Playwright server started
+with `--isolated` (a fresh profile per session), never clash, yet they are serialised for nothing.
+Split them with `tools` and `lock`: a rules file can only describe one browser lock, so name the
+servers that share a profile and leave the others out:
+
+```json
+{"browser_lock": {"tools": ["^mcp__playwright__browser_"], "lock": "browser-playwright"}}
+```
+
+Here only the `playwright` server's tools take the lock (`browser-playwright`); every other
+server's browser tools run without one. When no server shares a profile, turn the hook off with
+`"browser_lock": false`.
 
 `"browser_lock": false` turns the hook off; `true` or no key means the defaults. A bad value makes
 the whole rules file count as malformed (as for any other key): slot warns and runs with the
@@ -365,7 +388,7 @@ the job. Keys that start with `_` or `$` are comments.
 | `uses.host`, `uses.containers` | Substrings of the working directory. A heavy job without `--uses` started in a directory with a `containers` marker counts as starting Docker/Testcontainers containers (checked first); one with a `host` marker runs on the host only. Anything else counts as `containers`. This only matters when the second heavy seat is switched on (see "HEAVY PAIRING" in `slot --help`). |
 | `auto_light` | Kinds of job measured to be short, which move to the light lane on their own. `argv[0]` is the program's base name; every later word must be among its first `len(argv)` arguments (`["git", "push"]` matches `git push` and `git -q push`). `cwd` (optional) must be a substring of the job's working directory. `kind` is the reason printed and logged. Built in, without a rules file: `yarn install`, and vitest on 1-3 explicit test files. |
 | `refuse` | Commands that would fail at once, refused before they wait in line: slot prints `NOT QUEUED: <message>` and exits 2. `argv[0]` is the base name of a word of the command line (the first such word); every later word must appear after it in the same simple command. |
-| `browser_lock` | The [browser lock](#browser-lock) hook: `false` turns it off; an object sets `tools`, `close`, `lock` and `max_wait`. |
+| `browser_lock` | The [browser lock](#browser-lock) hook: `false` turns it off; an object sets `tools`, `close`, `lock`, `max_wait` and `max_hold`. |
 
 ## Platforms
 
