@@ -17,9 +17,9 @@
    COLOUR light: Claude's palette (ivory, slate ink, Claude orange); dark: the slot terminal's palette, sun/moon switch top right
    TYPE Sofia Sans Condensed 800 + Instrument Sans, mono for commands
    LAYOUT title left and picture right on a laptop; title, picture, notes stacked on a phone */
-:root{color-scheme:light;--bg:#f0eee6;--ink:#141413;--mute:#5e5d59;--line:#dcd9cf;--red:#d97757;--tint:#f5e0d7;--busy:#edc3b2;--stripe:#e39478;--codek:#e8a487;--on:#fff;--term:#141110;--termink:#efe8e3}
+:root{color-scheme:light;--bg:#f0eee6;--ink:#141413;--mute:#5e5d59;--line:#dcd9cf;--red:#d97757;--tint:#f5e0d7;--busy:#edc3b2;--stripe:#e39478;--codek:#e8a487;--on:#fff;--term:#141110;--termink:#efe8e3;--cool:#3f8a63;--cooltint:#dcebe2;--coolbusy:#bfdccb}
 /* dark mode: the slot terminal's palette, switched from the bottom bar */
-:root[data-mode=dark]{color-scheme:dark;--bg:#1e1e2e;--ink:#cdd6f4;--mute:#a6adc8;--line:#45475a;--red:#f5c2e7;--tint:#3d3350;--busy:#5b4a6e;--stripe:#e4a8d4;--codek:#f5c2e7;--on:#1e1e2e;--term:#11111b;--termink:#cdd6f4}
+:root[data-mode=dark]{color-scheme:dark;--bg:#1e1e2e;--ink:#cdd6f4;--mute:#a6adc8;--line:#45475a;--red:#f5c2e7;--tint:#3d3350;--busy:#5b4a6e;--stripe:#e4a8d4;--codek:#f5c2e7;--on:#1e1e2e;--term:#11111b;--termink:#cdd6f4;--cool:#a6e3a1;--cooltint:#26352c;--coolbusy:#35503f}
 /* dark mode: a soft terminal glow on the accent pieces */
 :root[data-mode=dark] .peek{box-shadow:0 0 22px -6px var(--red)}
 :root[data-mode=dark] .peek i{box-shadow:0 0 10px 2px var(--red)}
@@ -81,7 +81,7 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 /* title board: a live queue */
 .board{background:var(--red);align-self:stretch;margin:calc(-1*clamp(28px,5vh,64px)) calc(-1*max(5vw,16px)) -84px 0;display:grid;align-content:center;justify-items:center;padding:40px 24px}
 .tks{display:grid;gap:12px;width:min(100%,400px);height:268px;align-content:start;overflow:hidden}
-.tk{position:relative;overflow:hidden;border:3px solid var(--on);border-radius:8px;padding:12px 16px;color:var(--on);font-weight:600;display:flex;justify-content:space-between;gap:12px;height:56px;align-items:center;transition:transform .45s ease,opacity .45s ease}
+.tk{position:relative;overflow:hidden;border:3px solid var(--on);border-radius:8px;padding:12px 16px;color:var(--on);font-weight:600;display:flex;justify-content:space-between;gap:12px;height:56px;align-items:center;transition:transform .45s ease,opacity .45s ease,background .35s ease,color .35s ease}
 .tk em{font-style:normal;position:relative;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tk small{font-weight:400;white-space:nowrap;position:relative}
 .tk.run{background:var(--on);color:var(--red)}
@@ -98,12 +98,15 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 .wait i,.core i{width:16px;height:16px;border-radius:50%;background:var(--ink);display:block}
 .wait i{opacity:0;transform:scale(.2);transition:opacity .3s,transform .3s;transition-delay:calc(900ms + var(--i)*45ms)}
 .go .wait i{opacity:1;transform:none}
-.cores{display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:6px}
-.core{border:2px solid var(--ink);border-radius:6px;height:52px;display:grid;place-items:center;background:var(--tint)}
+.cores{display:grid;grid-template-columns:repeat(11,minmax(0,62px));justify-content:space-between;gap:16px;padding:8px}
+.core{position:relative;aspect-ratio:1;border:2px solid currentColor;border-radius:5px;display:grid;place-items:center;background:var(--tint);color:var(--ink)}
+.core::before,.core::after{content:"";position:absolute;pointer-events:none}
+.core::before{left:18%;right:18%;top:-8px;bottom:-8px;background:repeating-linear-gradient(90deg,currentColor 0 2px,transparent 2px 7px) top/100% 5px no-repeat,repeating-linear-gradient(90deg,currentColor 0 2px,transparent 2px 7px) bottom/100% 5px no-repeat}
+.core::after{top:18%;bottom:18%;left:-8px;right:-8px;background:repeating-linear-gradient(0deg,currentColor 0 2px,transparent 2px 7px) left/5px 100% no-repeat,repeating-linear-gradient(0deg,currentColor 0 2px,transparent 2px 7px) right/5px 100% no-repeat}
 .core i{background:var(--red);transform:translateY(-70px);opacity:0;transition:transform .5s cubic-bezier(.3,1.5,.6,1),opacity .2s;transition-delay:calc(var(--i)*60ms)}
 .go .core i{transform:none;opacity:1}
 .go .core{animation:busy 1.2s ease-in-out 1.4s infinite alternate}
-.vs{display:inline-flex;border:1px solid var(--line);border-radius:22px;padding:3px;margin-bottom:18px;background:var(--bg)}
+.vs{cursor:pointer;position:relative;z-index:3;touch-action:manipulation;display:inline-flex;border:1px solid var(--line);border-radius:22px;padding:3px;margin-bottom:18px;background:var(--bg)}
 .vs button{font:600 15px "Instrument Sans",sans-serif;min-height:38px;padding:0 18px;border:0;border-radius:19px;background:transparent;color:var(--mute);cursor:pointer;transition:background .25s,color .25s}
 .vs button[aria-pressed=true]{background:var(--red);color:var(--on)}
 .vs button:focus-visible{outline:2px solid var(--red);outline-offset:2px}
@@ -118,7 +121,25 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 .sq span{border:2px solid var(--ink);border-radius:6px;padding:4px 10px;font-size:14px;font-weight:600;opacity:0;transform:translateX(-24px);transition:opacity .4s,transform .4s;transition-delay:calc(500ms + var(--i)*150ms)}
 .sq span small{display:block;font-weight:400;color:var(--mute);font-size:12px}
 #cpu.calm .sq span{opacity:1;transform:none}
-#cpu.calm .core{animation:none;background:var(--tint);border-color:var(--red);transition:border-color .4s}
+.sq.walk{display:flex;flex-wrap:nowrap;align-items:flex-end;gap:10px;overflow:hidden}
+.sq.walk .zone{display:grid;gap:6px;min-width:0}
+.sq.walk .zone>b{font-size:12px;font-weight:600;color:var(--mute)}
+.sq.walk .run-z>b{color:var(--red)}
+.sq.walk .rs{border:2px dashed var(--red);border-radius:9px;padding:5px;min-width:11.5em;min-height:58px;display:flex}
+.sq.walk .qs{display:flex;gap:6px;min-height:58px;align-items:center}
+.sq.walk span{opacity:1;transform:none;transition:none;white-space:nowrap;padding:4px 9px;font-size:13px}
+.sq.walk span.run{border-color:var(--red);background:var(--tint)}
+.sq.walk span.run small{color:var(--red);font-weight:600}
+.sq.walk span.done{border-color:var(--line);color:var(--mute);background:transparent}
+.sq.walk .arrow{align-self:center;color:var(--mute);font-weight:700;font-style:normal;font-size:20px;margin-top:22px}
+#cpu.drain .core i{opacity:0;transform:scale(.2);transition:opacity .25s,transform .25s;transition-delay:0s}
+#cpu.calm .core{background:var(--cooltint);color:var(--cool);transition:color .4s;animation:work 1.8s ease-in-out infinite;animation-delay:calc(var(--i)*110ms)}
+#cpu.calm .core i{background:var(--cool)}
+#cpu.calm .core i{animation:workdot 1.8s ease-in-out infinite;animation-delay:calc(var(--i)*110ms)}
+#cpu.calm.drain .core{animation:none}
+@keyframes work{0%,100%{background:var(--cooltint)}50%{background:var(--coolbusy)}}
+@keyframes workdot{0%,100%{scale:1}50%{scale:1.35}}
+@media(prefers-reduced-motion:reduce){#cpu.calm .core,#cpu.calm .core i{animation:none}}
 .legend{display:flex;justify-content:space-between;gap:12px;font-size:14px;color:var(--mute);margin-top:8px}
 @keyframes busy{to{background:var(--busy)}}
 .reset *{transition:none!important}
@@ -206,6 +227,8 @@ pre .c{color:#8f8782}pre .k{color:var(--codek)}
 .ctabtn small{font:600 15px/1.3 "JetBrains Mono",monospace;opacity:.85;overflow-wrap:anywhere}
 .ctabtn:hover{transform:translateY(-2px)}.ctabtn:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
 .ctanote{color:var(--mute);margin:0}
+.vchip{display:inline-block;margin:0 0 14px;padding:4px 12px;border:1.5px solid var(--red);border-radius:999px;color:var(--red);font:600 14px/1.3 "JetBrains Mono",monospace;font-variant-numeric:tabular-nums}
+.srclink{color:inherit;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px;overflow-wrap:anywhere}.srclink:hover{text-decoration-color:var(--red)}
 .ctarow{display:flex;flex-wrap:wrap;align-items:center;gap:18px 26px;margin:10px 0 14px}
 .ctarow .ctabtn{margin:0}
 .qrcard{margin:0;background:#fff;border-radius:12px;padding:12px;display:grid;justify-items:center;box-shadow:0 10px 24px -14px #0008;border:1px solid var(--line)}
@@ -305,9 +328,10 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
 
 <section class="slide" aria-label="Título" data-en-aria="Title">
   <div>
+    <span class="vchip rise" id="vchip">slot v0.3.1</span>
     <h1 class="rise" data-en="Many agents, one laptop">Muitos agentes, um notebook</h1>
-    <p class="lede rise" style="--i:1" data-en="&lt;b&gt;slot&lt;/b&gt; is a job queue for Claude Code. Many sessions and agents work in parallel, but tests, builds and pushes run one at a time, across the whole machine."><b>slot</b> é uma fila de jobs para o Claude Code. Várias sessões e agentes trabalham em paralelo, mas testes, builds e pushes rodam um de cada vez, na máquina inteira.</p>
-    <p class="src rise" style="--i:2" data-en="Henzo Gomes">Henzo Gomes</p>
+    <p class="lede rise" style="--i:1" data-en="&lt;b&gt;slot&lt;/b&gt; is a job queue for Claude Code: agents work in parallel, while tests, builds and pushes wait their turn."><b>slot</b> é uma fila de jobs para o Claude Code: os agentes trabalham em paralelo, e testes, builds e pushes esperam a vez.</p>
+    <p class="src rise" style="--i:2">Henzo Gomes · <a class="srclink" href="https://github.com/henzogomes/claude-slot" target="_blank" rel="noopener">github.com/henzogomes/claude-slot</a></p>
   </div>
   <div class="board">
     <div class="tks" id="tks"></div>
@@ -530,6 +554,19 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
 { const st = document.createElement('style'); st.textContent = 'dialog.view::backdrop{background-image:url("' + new URL('wallpaper.jpg', document.baseURI).href + '")}'; document.head.appendChild(st); }
 </script>
 <script>
+// slot's current release: read live from the repo so the deck never shows a stale number;
+// offline or on any error it keeps the version this deck was last published with
+let SLOT_VER = '0.3.1';
+fetch('https://raw.githubusercontent.com/henzogomes/claude-slot/main/plugins/slot/.claude-plugin/plugin.json', {cache: 'no-store'})
+  .then(r => r.ok ? r.json() : null)
+  .then(j => {
+    if (!j || typeof j.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(j.version)) return;
+    SLOT_VER = j.version;
+    const chip = document.getElementById('vchip');
+    if (chip) chip.textContent = 'slot v' + SLOT_VER;
+  })
+  .catch(() => {});
+
 function makeSim(el) {
   // A simulated `slot status`: 1 heavy seat, 2 light seats, shortest estimate first,
   // a heavy job that waited 40 s goes ahead (the real rule is 10 min), batch jobs last.
@@ -650,7 +687,7 @@ function makeSim(el) {
     const now = new Date();
     const day = now.toLocaleDateString('en-US', {weekday: 'short'});
     const L = [];
-    L.push(`<b>slot</b> <span style="color:${C.dim}">0.3.1</span> · ${day} ${now.toTimeString().slice(0, 5)} · ${seat(st.heavy.length, 1, C.heavy, 'heavy')} · ${seat(st.light.length, 2, C.light, 'light')}`, '');
+    L.push(`<b>slot</b> <span style="color:${C.dim}">${SLOT_VER}</span> · ${day} ${now.toTimeString().slice(0, 5)} · ${seat(st.heavy.length, 1, C.heavy, 'heavy')} · ${seat(st.light.length, 2, C.light, 'light')}`, '');
     const run = [...st.heavy, ...st.light];
     L.push(`<b>RUNNING</b>${run.length ? '' : ' · nothing'}`);
     if (run.length) {
@@ -703,19 +740,35 @@ function makeSim(el) {
 
   // 42 slide: 31 waiting processes, 11 running on the cores
   document.getElementById('wait').innerHTML = Array.from({length: 31}, (_, i) => `<i style="--i:${i}"></i>`).join('');
-  document.getElementById('cores').innerHTML = Array.from({length: 11}, (_, i) => `<div class="core"><i style="--i:${i}"></i></div>`).join('');
+  document.getElementById('cores').innerHTML = Array.from({length: 11}, (_, i) => `<div class="core" style="--i:${i}"><i style="--i:${i}"></i></div>`).join('');
 
   // title board: a live queue, one heavy job at a time
   const jobs = [['api tests (unit)', '4 min'], ['push feature/search-filter', '1 min 30'], ['web test suite', '12 min'], ['typecheck docs', '40 s'], ['build web', '3 min'], ['push fix/login-timeout', '1 min'], ['data tests', '6 min']];
   const tks = document.getElementById('tks');
   let head = 0;
   const ticket = (j, run, fresh) => `<div class="tk${run ? ' run' : ''}${fresh ? ' in' : ''}">${run ? '<span class="fill"></span>' : ''}<em>${j[0]}</em><small>${run ? 'running' : 'queued · est ' + j[1]}</small></div>`;
-  const paint = fresh => { tks.innerHTML = [0, 1, 2, 3].map(k => ticket(jobs[(head + k) % jobs.length], k === 0, fresh && k === 3)).join(''); };
-  paint(false);
+  const paint = () => { tks.innerHTML = [0, 1, 2, 3].map(k => ticket(jobs[(head + k) % jobs.length], k === 0, false)).join(''); };
+  paint();
+  // each step moves the tickets instead of repainting them: the finished job slides out to the right,
+  // the next one rises into the running spot, the rest glide up one place, a new job fades in at the bottom
+  const relabelTk = () => tks.querySelectorAll('.tk').forEach(t => { const sm = t.querySelector('small'); const j = jobs.find(x => x[0] === t.querySelector('em').textContent); if (sm && j) sm.textContent = t.classList.contains('run') ? T('rodando', 'running') : T('na fila · est ', 'queued · est ') + j[1]; });
+  relabelTk();
   if (!still) setInterval(() => {
+    if (document.hidden) return;
     const first = tks.firstElementChild;
-    if (first) first.classList.add('out');
-    setTimeout(() => { head = (head + 1) % jobs.length; paint(true); }, 450);
+    if (!first) return;
+    first.classList.add('out');
+    setTimeout(() => {
+      const rest = [...tks.children].filter(t => t !== first);
+      const before = new Map(rest.map(t => [t, t.getBoundingClientRect().top]));
+      first.remove();
+      head = (head + 1) % jobs.length;
+      const next = rest[0];
+      if (next) { next.classList.add('run'); next.insertAdjacentHTML('afterbegin', '<span class="fill"></span>'); }
+      tks.insertAdjacentHTML('beforeend', ticket(jobs[(head + 3) % jobs.length], false, true));
+      relabelTk();
+      rest.forEach(t => { const dy = before.get(t) - t.getBoundingClientRect().top; if (dy) t.animate([{transform: `translateY(${dy}px)`}, {transform: 'none'}], {duration: 520, easing: 'cubic-bezier(.3,.8,.3,1)'}); });
+    }, 450);
   }, 3250);
 
   // typed command
@@ -752,11 +805,63 @@ function makeSim(el) {
   // "Sem slot": the 42 replays every few seconds; "Com slot": one heavy job, the rest wait in the queue
   const vsText = on => {
     cap42.innerHTML = on ? T('como o <code>slot status</code> mostra: <b>heavy 1/1 busy</b>, um job heavy por vez', 'as <code>slot status</code> shows it: <b>heavy 1/1 busy</b>, one heavy job at a time') : T('processos querendo CPU ao mesmo tempo', 'processes wanting the CPU at the same time');
-    lg1.textContent = on ? T('exemplo: 3 jobs esperando no slot, não na CPU', 'example: 3 jobs waiting in slot, not on the CPU') : T('31 esperando', '31 waiting');
-    lg2.textContent = on ? T('jobs light ainda podem rodar ao lado', 'light jobs can still run beside it') : T('11 núcleos, 11 rodando', '11 cores, 11 running');
+    lg1.textContent = on ? T('● = um processo do job que roda · os outros esperam no slot, não na CPU', '● = one process of the running job · the others wait in slot, not on the CPU') : T('● = um processo · 31 esperando', '● = one process · 31 waiting');
+    if (on && sq.classList.contains('walk')) relabel();
+    lg2.textContent = on ? T('11 núcleos, todos para um job', '11 cores, all for one job') : T('11 núcleos, 11 rodando', '11 cores, 11 running');
   };
+  // "Com slot": the queue walks right to left. The job on the CPU finishes and leaves to the left,
+  // the head of the queue slides into its place, the rest shift left, a new job comes in from the right.
+  const sq = document.getElementById('sq'), sqStart = sq.innerHTML;
+  const JOBS = ['api integration tests', 'web test suite', 'docs build', 'web typecheck', 'push feature/search', 'mobile unit tests', 'api unit tests', 'release build'];
+  let walkTimer = null, walkN = 0, walkDone = 0;
+  const lbl = k => k === 'run' ? T('rodando', 'running') : k === 'done' ? '✓ ' + T('terminou', 'done') : T('na fila', 'queued');
+  const chipEl = (name, kind) => { const e = document.createElement('span'); e.className = kind; e.innerHTML = `${name}<small>${lbl(kind)}</small>`; return e; };
+  const relabel = () => {
+    sq.querySelectorAll('.zone>b').forEach(b => { b.textContent = b.parentElement.classList.contains('run-z') ? T('na CPU', 'on the CPU') : T('esperando no slot', 'waiting in slot'); });
+    sq.querySelectorAll('span').forEach(sp => { sp.querySelector('small').textContent = lbl(sp.className); });
+  };
+  const flip = (els, mutate) => {
+    const before = new Map(els().map(e => [e, e.getBoundingClientRect()]));
+    mutate();
+    els().forEach(e => {
+      const a = before.get(e), b = e.getBoundingClientRect();
+      if (a) e.animate([{transform: `translate(${a.left - b.left}px,${a.top - b.top}px)`}, {transform: 'none'}], {duration: 650, easing: 'cubic-bezier(.3,.8,.3,1)'});
+      else e.animate([{transform: 'translateX(80px)', opacity: 0}, {transform: 'none', opacity: 1}], {duration: 650, easing: 'ease-out'});
+    });
+  };
+  const walkStart = () => {
+    clearInterval(walkTimer); walkN = 4; walkDone = 0;
+    sq.classList.add('walk');
+    sq.innerHTML = '<div class="zone run-z"><b></b><div class="rs"></div></div><i class="arrow" aria-hidden="true">←</i><div class="zone"><b></b><div class="qs"></div></div>';
+    const rs = sq.querySelector('.rs'), qs = sq.querySelector('.qs');
+    rs.append(chipEl(JOBS[0], 'run'));
+    JOBS.slice(1, 4).forEach(j => qs.append(chipEl(j, 'queued')));
+    relabel();
+    if (still) return;
+    walkTimer = setInterval(() => {
+      if (!cpu.closest('.slide').classList.contains('on')) { walkStop(); return; }
+      const run = rs.querySelector('span');
+      if (!run) return;
+      run.className = 'done'; run.querySelector('small').textContent = lbl('done');
+      cpu.classList.add('drain');                                  // its processes leave the cores
+      setTimeout(() => {
+        const out = run.animate([{transform: 'none', opacity: 1}, {transform: 'translateX(-90px)', opacity: 0}], {duration: 450, easing: 'ease-in'});
+        out.onfinish = () => {
+          run.remove(); walkDone++;
+          flip(() => [...sq.querySelectorAll('span')], () => {
+            const head = qs.querySelector('span');
+            if (head) { head.className = 'run'; head.querySelector('small').textContent = lbl('run'); rs.append(head); }
+            qs.append(chipEl(JOBS[walkN++ % JOBS.length], 'queued'));
+          });
+          setTimeout(() => cpu.classList.remove('drain'), 450);    // the next job's processes drop onto the cores
+        };
+      }, 650);
+    }, 3200);
+  };
+  const walkStop = () => { clearInterval(walkTimer); walkTimer = null; cpu.classList.remove('drain'); sq.classList.remove('walk'); sq.innerHTML = sqStart; };
   const setVs = on => {
     clearInterval(cpuTimer);
+    if (!on) walkStop();
     vsOff.setAttribute('aria-pressed', !on); vsOn.setAttribute('aria-pressed', on);
     vsText(on);
     if (on) {
@@ -764,14 +869,24 @@ function makeSim(el) {
       n42._run = (n42._run || 0) + 1;
       n42.textContent = '1/1';
       if (!still) n42.animate([{opacity: 0, transform: 'translateY(16px)'}, {opacity: 1, transform: 'none'}], {duration: 450, easing: 'ease-out'});
+      walkStart();
       return;
     }
     play42();
     if (!still) cpuTimer = setInterval(() => { if (cpu.closest('.slide').classList.contains('on')) play42(); else clearInterval(cpuTimer); }, 7000);
   };
   const loop42 = () => setVs(false);
-  vsOff.addEventListener('click', () => setVs(false));
-  vsOn.addEventListener('click', () => setVs(true));
+  // Pointer: a press anywhere in the pill picks the half under the pointer (some engines, e.g. Firefox/Zen,
+  // miss clicks on parts of the buttons). Keyboard: the buttons' own click (Enter/Space) still works.
+  const vsPill = vsOn.parentElement;
+  vsPill.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    const r = vsPill.getBoundingClientRect();
+    const on = e.clientX > r.left + r.width / 2;
+    if ((vsOn.getAttribute('aria-pressed') === 'true') !== on) setVs(on);
+  });
+  vsOff.addEventListener('click', e => { if (e.detail === 0) setVs(false); });
+  vsOn.addEventListener('click', e => { if (e.detail === 0) setVs(true); });
 
   // open-source slide: the 7 CI jobs go green one by one, then the test count runs up
   const ciItems = [...document.querySelectorAll('#ci li')];
@@ -921,6 +1036,7 @@ function makeSim(el) {
     document.title = T('Muitos agentes, um notebook', 'Many agents, one laptop');
     langBtns.forEach(b => b.setAttribute('aria-pressed', b.dataset.lang === l));
     vsText(vsOn.getAttribute('aria-pressed') === 'true');
+    relabelTk();
     setMode(modeBtn.getAttribute('aria-checked') === 'true');
     showRules(rulesMineShown);
     buildMinis(); show();
