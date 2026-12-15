@@ -18,7 +18,7 @@ fi
 GROUP1="test_slot_v2_light2 test_owner_watch test_session_tags test_readable_status test_live_status
   test_foreign_cap test_recent test_stats test_c test_linux_probes test_rules test_session_context
   test_locks"
-GROUP2="test_slot_trial test_slot_light2 test_z test_u_checks test_guard"
+GROUP2="test_slot_trial test_slot_light2 test_z test_u_checks test_guard test_browser_lock"
 
 # The suites run outside a Claude Code session: a session's CLAUDE_PID / CLAUDE_CODE_SESSION_ID
 # would change the session tags that some tests check.

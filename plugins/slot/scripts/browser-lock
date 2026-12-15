@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""PreToolUse / PostToolUse hook for MCP tools: hold slot's `browser` lock while a session drives a
+browser, so two sessions never open the same browser profile at once.
+
+Claude Code sends the hook input as JSON on stdin (`hook_event_name`, `tool_name`, `session_id`,
+`cwd`). The hook sees every MCP tool call; a tool that is not a browser tool leaves at once, with
+no output. For a browser tool (by default an MCP tool named `mcp__<server>__browser_<action>`):
+
+  PreToolUse, any browser tool but the close tool
+      `slot lock acquire browser --max-wait 600` for the calling session. Holding it already: the
+      lease is renewed at once (every browser call renews it, so long work keeps it). Taken now:
+      the model gets a note to call the close tool when done. Not taken within the wait: the tool
+      call is denied, naming the holder.
+  PostToolUse, the close tool
+      `slot lock release browser` for the session ("not held" and "held by another" are ignored).
+
+The lease belongs to the Claude Code session (CLAUDE_PID, which Claude Code also sets for hooks;
+without it, the nearest parent process with a Claude Code session file), never to this short-lived process, so
+the session's sub-agents share it and its `slot run --lock browser` jobs borrow it.
+
+FAIL OPEN: slot's internal errors (exit 70), a session that cannot be found, or any other error
+never block the user's work: the browser call goes ahead without the lock and the user sees a short
+warning. Only a lock held by someone else for the whole wait denies a call.
+
+The tools, the close tool, the lock name and the wait come from the slot rules file's
+`browser_lock` key (`false` turns the hook off); see "Browser lock" in the README.
+
+Usage (hooks/hooks.json): browser-lock <path to bin/slot>   (stdin: the hook input JSON)
+"""
+import contextlib
+import io
+import json
+import os
+import re
+import sys
+import time
+import types
+
+# Used only when bin/slot itself cannot be loaded, to decide whether a failure is worth a warning.
+LOOKS_LIKE_BROWSER = re.compile(r'__browser_')
+LOOKS_LIKE_CLOSE = re.compile(r'__browser_close$')
+
+
+def load_slot(path):
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader('slot_for_browser_lock', path)
+    spec = importlib.util.spec_from_loader('slot_for_browser_lock', loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def matches(patterns, name):
+    return any(re.search(p, name) for p in patterns)
+
+
+def session_pid(slot):
+    """The pid of the Claude Code session that runs this hook: CLAUDE_PID when it names a live
+    process (Claude Code sets it for hooks as for Bash commands), else the nearest parent process
+    that has a session file (<sessions>/<pid>.json); None when there is none."""
+    cpid = os.environ.get('CLAUDE_PID') or ''
+    if cpid.isdigit() and int(cpid) > 1:
+        ident = slot.process_identity(int(cpid))
+        if ident and not ident[0].startswith('Z') and ident[1]:
+            return int(cpid)
+    parents = dict((pid, ppid) for pid, ppid, _, _ in slot.ps_table())
+    sessions = slot.claude_sessions_dir()
+    pid = os.getppid()
+    for _ in range(32):
+        if pid <= 1 or pid not in parents:
+            break
+        try:
+            with open(os.path.join(sessions, '%d.json' % pid)) as f:
+                info = json.load(f)
+            if isinstance(info, dict) and info.get('pid', pid) == pid:
+                return pid
+        except (OSError, ValueError):
+            pass
+        pid = parents[pid]
+    return None
+
+
+def run_lock(slot, **kw):
+    """slot's own `slot lock acquire|release` in this process: (exit code, what it printed)."""
+    args = types.SimpleNamespace(max_hold=None, max_wait=None, label=None, json=False)
+    args.__dict__.update(kw)
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        code = slot.cmd_lock(args)
+    return code, err.getvalue().strip()
+
+
+def close_tool_name(tool, close):
+    guess = re.sub(r'__browser_[A-Za-z0-9_]+$', '__browser_close', tool)
+    return guess if guess != tool and matches(close, guess) else None
+
+
+def pre_output(context=None, warn=None):
+    out = {'hookSpecificOutput': {'hookEventName': 'PreToolUse'}}
+    if context:
+        out['hookSpecificOutput']['additionalContext'] = context
+    if warn:
+        out['systemMessage'] = warn
+    return out
+
+
+def fail_open(event, lock, why):
+    text = ("slot browser lock: could not take the '%s' lock (%s); this browser call goes ahead "
+            "without it." % (lock, why))
+    if event == 'PreToolUse':
+        return pre_output(text, text)
+    return {'systemMessage': "slot browser lock: could not release the '%s' lock (%s)." % (lock, why)}
+
+
+def acquire(slot, cfg, data, tool, problem):
+    lock = cfg['lock']
+    cwd = data.get('cwd')
+    project = os.path.basename(cwd.rstrip('/')) if isinstance(cwd, str) and cwd else 'session'
+    server = tool.split('__')[1] if tool.count('__') >= 2 else tool
+    started = time.time()
+    code, said = run_lock(slot, lock_cmd='acquire', name=lock, max_wait=cfg['max_wait'],
+                          label='%s: browser tools (%s)' % (project, server))
+    waited = time.time() - started
+    if code == 0:
+        if "' acquired:" not in said:
+            return None                              # renewed (or borrowed): nothing to say
+        close = close_tool_name(tool, cfg['close'])
+        note = ("slot: this session now holds the '%s' lock%s, so browser calls from other sessions "
+                "wait for it. When you are done with the browser, call %s so they can use it (the "
+                "lock is released when that call succeeds; it is also freed when this session ends "
+                "or %s after the last browser call)." % (
+                    lock, (' (waited %s for it)' % slot.fmt_dur(waited)) if waited >= 2 else '',
+                    close or "the browser's close tool",
+                    slot.fmt_dur(slot.env_num('SLOT_LOCK_MAX_HOLD', slot.LOCK_MAX_HOLD_DEFAULT))))
+        # A malformed rules file is reported each time the lock is taken, not on every call.
+        warn = ('slot browser lock: %s; using the default browser-lock settings.' % problem) if problem else None
+        return pre_output(note, warn)
+    if code == slot.EXIT_TIMEOUT:
+        st = slot.State()
+        h, _ = slot.lock_holder(st, slot.NamedLock(st, lock))
+        who = slot.lock_who(h) if h else 'another owner (it was freed just now: try again)'
+        owner = (' (session pid %s)' % h.get('owner_pid')) if h and h.get('owner_pid') else ''
+        reason = ("slot: the '%s' lock is held by %s%s. This browser call waited %s for it and was "
+                  "blocked: another session is using the browser, and two sessions cannot share one "
+                  "browser profile. Do other work and try the browser again later, or ask the user; do "
+                  "not work around the lock. `slot lock status` shows who holds it." % (
+                      lock, who, owner, slot.fmt_dur(cfg['max_wait'])))
+        return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                       'permissionDecisionReason': reason}}
+    if code == slot.EXIT_OWNER_GONE or code >= 128:
+        return None                                  # the session is gone, or the hook was stopped
+    return fail_open('PreToolUse', lock, said.replace('slot: ', '').splitlines()[-1] if said
+                     else 'slot exit %d' % code)
+
+
+def release(slot, cfg):
+    code, said = run_lock(slot, lock_cmd='release', name=cfg['lock'])
+    if code in (0, 1):
+        return None                                  # released, not held, or held by another
+    return fail_open('PostToolUse', cfg['lock'], said.replace('slot: ', '').splitlines()[-1] if said
+                     else 'slot exit %d' % code)
+
+
+def main(argv, ctx):
+    data = json.loads(sys.stdin.read() or '{}')
+    if not isinstance(data, dict):
+        return None
+    event, tool = data.get('hook_event_name'), data.get('tool_name')
+    if event not in ('PreToolUse', 'PostToolUse') or not isinstance(tool, str) or not tool.startswith('mcp__'):
+        return None
+    ctx.update(event=event, tool=tool)
+    path = argv[1] if len(argv) > 1 else os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'slot')
+    with contextlib.redirect_stderr(io.StringIO()):
+        slot = load_slot(path)
+        cfg = slot.browser_lock_config()
+        problem = slot.rules_error()
+    ctx['lock'] = cfg['lock']
+    if not cfg['enabled'] or not matches(cfg['tools'], tool):
+        return None
+    is_close = matches(cfg['close'], tool)
+    if (event == 'PreToolUse') == is_close:
+        return None                                  # PreToolUse of the close tool, PostToolUse of others
+    ctx['acts'] = True
+    cwd = data.get('cwd')
+    if isinstance(cwd, str) and os.path.isdir(cwd):
+        os.chdir(cwd)
+    sid = data.get('session_id') if isinstance(data.get('session_id'), str) else None
+    pid = session_pid(slot)
+    if pid is None:
+        if event == 'PostToolUse':
+            return None
+        return fail_open(event, cfg['lock'], 'no Claude Code session found for this hook: CLAUDE_PID is '
+                         'not set and no parent process has a session file')
+    os.environ['CLAUDE_PID'] = str(pid)
+    if sid and not os.environ.get('CLAUDE_CODE_SESSION_ID'):
+        os.environ['CLAUDE_CODE_SESSION_ID'] = sid
+    if event == 'PreToolUse':
+        return acquire(slot, cfg, data, tool, problem)
+    return release(slot, cfg)
+
+
+if __name__ == '__main__':
+    ctx = {}
+    try:
+        out = main(sys.argv, ctx)
+    except BaseException as e:
+        # Fail open: an error never blocks a browser call. Warn only for what is (or looks like) a
+        # browser tool, so other MCP tools stay silent.
+        out = None
+        tool, event = ctx.get('tool') or '', ctx.get('event')
+        guess = 'lock' not in ctx and tool and (
+            LOOKS_LIKE_CLOSE.search(tool) if event == 'PostToolUse'
+            else LOOKS_LIKE_BROWSER.search(tool) and not LOOKS_LIKE_CLOSE.search(tool))
+        if ctx.get('acts') or guess:
+            try:
+                out = fail_open(event or 'PreToolUse', ctx.get('lock') or 'browser',
+                                'internal error: %s: %s' % (type(e).__name__, e))
+            except BaseException:
+                out = None
+    try:
+        if out:
+            sys.stdout.write(json.dumps(out) + '\n')
+        sys.stdout.flush()
+    except BaseException:
+        pass
+    os._exit(0)

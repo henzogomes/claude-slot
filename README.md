@@ -26,11 +26,13 @@ in one queue per machine:
   `systemd-inhibit` where systemd runs).
 - **Named locks.** `slot run --lock browser -- ...` and `slot lock acquire browser` give one owner
   at a time a shared resource the lanes know nothing about (a browser, a dev server, a test DB).
+  Sessions that drive a browser through an MCP server take the `browser` lock on their own.
 - **Visible.** `slot status` shows who runs, who waits and why; `slot stats` analyses the log.
 
 The plugin adds `slot` to the Bash tool's PATH, a SessionStart hook that tells every session how
-to use the queue, a PreToolUse guard that notices heavy commands run outside it, and three
-commands: `/slot:status`, `/slot:stats`, `/slot:doctor`.
+to use the queue, a PreToolUse guard that notices heavy commands run outside it, a hook that holds
+the `browser` lock while a session uses an MCP browser, and three commands: `/slot:status`,
+`/slot:stats`, `/slot:doctor`.
 
 slot is a single Python 3 file with no dependencies beyond the standard library.
 
@@ -85,6 +87,8 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
    - A [rules file](#rules-file) for team- or machine-specific rules (which repositories start
      containers, extra light-lane kinds, commands to refuse).
    - The [guard mode](#the-guard) `SLOT_GUARD` (`warn`, `deny` or `off`).
+   - Which MCP tools take the [browser lock](#browser-lock), or `"browser_lock": false` in the
+     rules file to turn it off.
    - What happens to a running job whose session is gone: `SLOT_ORPHAN=stop` stops it; by
      default it is marked and keeps running (see [When a session ends](#when-a-session-ends)).
    - How often a waiting heavy job looks at the queue: `SLOT_QUEUE_POLL`, in seconds (default 1;
@@ -158,8 +162,8 @@ For one command, add `--lock` to `slot run`. The job holds the lock exactly whil
 slot run --lock testdb --label "db tests" --est 120 -- pytest -q tests/db
 ```
 
-For work that spans many tool calls, such as an agent driving a browser through an MCP server,
-take a lease, do the work, release it:
+For work that spans many tool calls, take a lease, do the work, release it (for a browser driven
+through an MCP server the plugin does this on its own, see [Browser lock](#browser-lock)):
 
 ```
 slot lock acquire browser --label "checkout smoke"   # waits its turn, exits 0 holding the lock
@@ -187,6 +191,68 @@ slot lock status                                      # held locks, owners, wait
   (lowercase only, so a name means the same lock on case-insensitive macOS volumes and on Linux).
 
 `slot --help` (NAMED LOCKS) has the details and the limits.
+
+## Browser lock
+
+An MCP server that drives a browser (Playwright-style tools such as `mcp__<server>__browser_navigate`,
+`..._browser_click`, `..._browser_close`) keeps its browser profile open until its close tool is
+called. A second session that starts browsing meanwhile fails with "Browser is already in use". The
+plugin prevents that with a PreToolUse and a PostToolUse hook on MCP tools, with nothing to set up:
+
+| tool call | what the hook does |
+| --- | --- |
+| any MCP tool that is not a browser tool | Nothing (it leaves at once, with no output). |
+| a browser tool, before it runs | `slot lock acquire browser` for the session, waiting up to 10 minutes. The first call takes the lock and Claude gets a note to call the close tool when done; later calls renew the lease at once and say nothing. |
+| a browser tool, lock still held by another session after 10 minutes | The call is **denied**, with the holder (session, label, how long it has held it) as the reason. Claude can do other work and try again later. |
+| the close tool, after it succeeded | `slot lock release browser` for the session. |
+
+- **Close the browser when you are done.** The lock is released when the browser's close tool
+  succeeds, so a session that leaves its browser open keeps other sessions waiting. The startup
+  message tells every session this. A lease also frees itself when its session ends (see
+  [When a session ends](#when-a-session-ends)) and after its maximum hold, 2 hours by default
+  (`SLOT_LOCK_MAX_HOLD`), counted from the last browser call: every browser call renews it, so long
+  browser work keeps the lock, while a forgotten browser frees it 2 hours after its last use.
+- **The lease belongs to the session**, not to the hook process: Claude Code gives hooks the
+  session's `CLAUDE_PID`, as it does for Bash commands (without it, the hook takes the nearest parent
+  process that has a Claude Code session file). A session therefore never waits for its own
+  lock, its sub-agents share it, and its own `slot run --lock browser` jobs run under it.
+- **Fail open.** Only a lock held by someone else for the whole wait blocks a call. When slot
+  itself fails (an internal error, exit 70), the session cannot be identified, or anything else goes
+  wrong in the hook, the browser call goes ahead without the lock and the user sees a short
+  `slot browser lock: ...` warning. The hook never blocks work because of its own failure.
+- **No release at session end.** A session that ends stops its MCP servers, which closes the
+  browser, and its lease is freed when the next waiter finds the session gone (after
+  `SLOT_OWNER_GRACE`, 30 seconds by default). A `SessionEnd` hook would save those seconds but
+  would also release the lock on `/clear` and on "move to background", where the MCP server and its
+  browser can keep running; so there is none.
+- `slot status` and `slot lock status` show the lease like any other (label
+  `<project>: browser tools (<server>)`).
+- It costs about 70 ms per MCP tool call.
+
+The [rules file](#rules-file)'s `browser_lock` key changes which tools count and the lock they take,
+or turns the hook off:
+
+```json
+{
+  "browser_lock": {
+    "tools": ["^mcp__.+__browser_[A-Za-z0-9_]+$", "^mcp__chrome-devtools__"],
+    "close": ["__browser_close$", "__close_page$"],
+    "lock": "browser",
+    "max_wait": 600
+  }
+}
+```
+
+| key | default | meaning |
+| --- | --- | --- |
+| `tools` | `["^mcp__.+__browser_[A-Za-z0-9_]+$"]` | Regular expressions searched in the tool name: a tool that matches any of them is a browser tool. |
+| `close` | `["__browser_close$"]` | Which browser tools release the lock (after they succeed). |
+| `lock` | `"browser"` | The lock's name. Use one name per browser profile that sessions share. |
+| `max_wait` | `600` | Seconds a browser call waits for the lock before it is denied (0-600; the hook's own timeout is 660). |
+
+`"browser_lock": false` turns the hook off; `true` or no key means the defaults. A bad value makes
+the whole rules file count as malformed (as for any other key): slot warns and runs with the
+built-in rules, and the browser lock with its defaults, until the file is fixed.
 
 ## The guard
 
@@ -289,7 +355,8 @@ the job. Keys that start with `_` or `$` are comments.
   ],
   "refuse": [
     {"argv": ["deploy.sh", "--prod"], "message": "deploy.sh refuses --prod from a laptop; use the pipeline"}
-  ]
+  ],
+  "browser_lock": {"lock": "browser", "max_wait": 600}
 }
 ```
 
@@ -298,6 +365,7 @@ the job. Keys that start with `_` or `$` are comments.
 | `uses.host`, `uses.containers` | Substrings of the working directory. A heavy job without `--uses` started in a directory with a `containers` marker counts as starting Docker/Testcontainers containers (checked first); one with a `host` marker runs on the host only. Anything else counts as `containers`. This only matters when the second heavy seat is switched on (see "HEAVY PAIRING" in `slot --help`). |
 | `auto_light` | Kinds of job measured to be short, which move to the light lane on their own. `argv[0]` is the program's base name; every later word must be among its first `len(argv)` arguments (`["git", "push"]` matches `git push` and `git -q push`). `cwd` (optional) must be a substring of the job's working directory. `kind` is the reason printed and logged. Built in, without a rules file: `yarn install`, and vitest on 1-3 explicit test files. |
 | `refuse` | Commands that would fail at once, refused before they wait in line: slot prints `NOT QUEUED: <message>` and exits 2. `argv[0]` is the base name of a word of the command line (the first such word); every later word must appear after it in the same simple command. |
+| `browser_lock` | The [browser lock](#browser-lock) hook: `false` turns it off; an object sets `tools`, `close`, `lock` and `max_wait`. |
 
 ## Platforms
 
