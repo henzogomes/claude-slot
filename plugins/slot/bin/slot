@@ -59,6 +59,10 @@ EXIT_TIMEOUT = 124
 EXIT_OWNER_GONE = 69   # the session that queued the job ended before its turn; the job was not run
 TICKET_RE = re.compile(r'^\d{20}-\d+\.json$')
 SLOT_VERSION = 4   # ticket/protocol format version, not the plugin release (see plugin_version)
+# Bump by hand when a release changes what the hooks do through this file (the guard's lane choice, the
+# browser lock's lock logic): sessions run their hooks against the slot they loaded at start, and
+# `slot status` lists a session as on old hooks when its hook files or this number differ from the newest.
+HOOK_REV = 0
 
 
 def plugin_version():
@@ -103,15 +107,48 @@ def installed_versions(plugin_root=None):
         return []
 
 
+def hooks_fingerprint(version_dir):
+    """What a session loads at start from one installed version: hooks/hooks.json, the hook scripts,
+    the slash commands, and HOOK_REV from its bin/slot (missing = 0). Two versions with the same
+    fingerprint behave the same for an open session, so restarting onto the newer one changes nothing."""
+    h = hashlib.sha256()
+    files = [os.path.join('hooks', 'hooks.json')]
+    for sub in ('scripts', 'commands'):
+        try:
+            files += [os.path.join(sub, n) for n in sorted(os.listdir(os.path.join(version_dir, sub)))]
+        except OSError:
+            pass
+    for rel in files:
+        try:
+            with open(os.path.join(version_dir, rel), 'rb') as f:
+                h.update(rel.encode() + b'\0' + f.read() + b'\0')
+        except OSError:
+            h.update(rel.encode() + b'\0-\0')
+    rev = 0
+    try:
+        with open(os.path.join(version_dir, 'bin', 'slot')) as f:
+            m = re.search(r'(?m)^HOOK_REV = (\d+)', f.read())
+        rev = int(m.group(1)) if m else 0
+    except OSError:
+        pass
+    h.update(b'HOOK_REV=%d' % rev)
+    return h.hexdigest()
+
+
 def stale_hook_sessions(plugin_root=None, sessions_dir=None, alive=None):
-    """Sessions whose hooks are older than the newest installed slot. A session loads its plugin hooks
-    once, at start, so it runs the newest version installed before it started until it restarts.
+    """Sessions whose hooks differ from the newest installed slot's. A session loads its plugin hooks
+    once, at start, so it runs the newest version installed before it started until it restarts; it is
+    listed only when that version's hooks_fingerprint differs from the newest's (a display-only release
+    asks for no restarts).
     Returns {'newest': v, 'sessions': [{'session', 'pid', 'loaded'}]} (loaded None = slot was not
     installed yet when it started), or None when that can't be told (no plugin cache, one version)."""
     vers = installed_versions(plugin_root)
     if len(vers) < 2:
         return None
     newest = max(vers, key=lambda x: _version_key(x[0]))[0]
+    root = plugin_root or os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir))
+    parent = os.path.dirname(root)
+    want = hooks_fingerprint(os.path.join(parent, newest))
     alive = alive or pid_alive
     sdir = sessions_dir or claude_sessions_dir()
     rows = []
@@ -132,9 +169,10 @@ def stale_hook_sessions(plugin_root=None, sessions_dir=None, alive=None):
             continue
         before = [v for v, at in vers if at <= started]
         loaded = max(before, key=_version_key) if before else None
-        if loaded != newest:
-            rows.append({'session': d.get('name') or (d.get('sessionId') or str(pid))[:8],
-                         'pid': pid, 'loaded': loaded})
+        if loaded is not None and hooks_fingerprint(os.path.join(parent, loaded)) == want:
+            continue
+        rows.append({'session': d.get('name') or (d.get('sessionId') or str(pid))[:8],
+                     'pid': pid, 'loaded': loaded})
     return {'newest': newest, 'sessions': rows}
 LIGHT_V = 4    # light tickets written before v4 (no v, or v < 4) only know light seat 1
 

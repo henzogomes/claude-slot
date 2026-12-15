@@ -103,7 +103,10 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
    it), so restart every open session after an update.
    `slot status` lists those sessions on an `old hooks` line under its header, with the version
    each one loaded (worked out from when it started and when each version was installed). A
-   session that ran `/reload-plugins` instead of restarting may still be listed there.
+   session is listed only when what it loaded at start differs from the newest version: the hook
+   files, the slash commands, or `HOOK_REV` in `bin/slot`. A release that changes only the `slot`
+   command itself asks for no restarts. A session that ran `/reload-plugins` instead of restarting
+   may still be listed there.
 
 8. **Uninstalling.** `/plugin uninstall slot@claude-slot` (and, if you like,
    `/plugin marketplace remove claude-slot`). The queue state and job log in
@@ -432,6 +435,11 @@ Installed copies only update when `version` in `plugins/slot/.claude-plugin/plug
 Raise it in the same commit as any change to the plugin's shipped files (everything under
 `plugins/slot/` except `tests/`): a patch bump (0.1.0 → 0.1.1) for fixes, a minor bump for new
 behaviour. CI's `version` job fails when shipped files change and the version does not.
+
+Also raise `HOOK_REV` in `bin/slot` when the change alters what the hooks do through `bin/slot`
+(the guard's lane choice, the browser lock's lock logic). Open sessions keep running the hooks of
+the version they started with, and `slot status` asks them to restart only when the hook files or
+`HOOK_REV` differ.
 
 ## Author
 

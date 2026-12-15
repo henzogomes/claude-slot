@@ -138,9 +138,7 @@ class StaleHooks(unittest.TestCase):
         self.sess = os.path.join(self.tmp, 'sessions')
         os.makedirs(self.sess)
         for v in ('0.9.0', '0.10.0'):           # 0.10.0 sorts above 0.9.0 by number, not by text
-            os.makedirs(os.path.join(self.cache, v, '.claude-plugin'))
-            with open(os.path.join(self.cache, v, '.claude-plugin', 'plugin.json'), 'w') as f:
-                json.dump({'name': 'slot', 'version': v}, f)
+            self.make(v, hooks='{"hooks": "%s"}' % v)
             _t.sleep(0.05)
         self.root = os.path.join(self.cache, '0.10.0')
         self.at = dict(m.installed_versions(self.root))
@@ -148,6 +146,31 @@ class StaleHooks(unittest.TestCase):
     def tearDown(self):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def make(self, v, hooks='{}', rev=None):
+        d = os.path.join(self.cache, v)
+        for sub in ('.claude-plugin', 'hooks', 'bin'):
+            os.makedirs(os.path.join(d, sub), exist_ok=True)
+        with open(os.path.join(d, '.claude-plugin', 'plugin.json'), 'w') as f:
+            json.dump({'name': 'slot', 'version': v}, f)
+        with open(os.path.join(d, 'hooks', 'hooks.json'), 'w') as f:
+            f.write(hooks)
+        with open(os.path.join(d, 'bin', 'slot'), 'w') as f:
+            f.write('#!/usr/bin/env python3\n' + ('HOOK_REV = %d\n' % rev if rev is not None else ''))
+
+    def test_same_hooks_ask_for_no_restart(self):
+        self.make('0.9.0', hooks='{"same": 1}')
+        self.make('0.10.0', hooks='{"same": 1}', rev=0)      # no HOOK_REV counts as 0
+        self.session(21, 'display-only-behind', (self.at['0.9.0'] + self.at['0.10.0']) / 2)
+        r = m.stale_hook_sessions(self.root, self.sess, alive=lambda pid: True)
+        self.assertEqual(r['sessions'], [])
+
+    def test_hook_rev_bump_asks_for_restart(self):
+        self.make('0.9.0', hooks='{"same": 1}')
+        self.make('0.10.0', hooks='{"same": 1}', rev=1)
+        self.session(22, 'behind', (self.at['0.9.0'] + self.at['0.10.0']) / 2)
+        r = m.stale_hook_sessions(self.root, self.sess, alive=lambda pid: True)
+        self.assertEqual([(x['session'], x['loaded']) for x in r['sessions']], [('behind', '0.9.0')])
 
     def session(self, pid, name, started):
         with open(os.path.join(self.sess, '%d.json' % pid), 'w') as f:
