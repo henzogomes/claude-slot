@@ -26,6 +26,8 @@ slot (machine-wide job queue) is installed. Rules for this session:
 - Exit 124 = --max-wait expired, 70 = slot internal error. In both cases nothing ran: never
   run the command outside the queue instead.
 - `slot status` shows holders and the queue; `slot stats` analyses past waits.
+- A shared resource (browser, dev server, test DB): `slot run --lock <name> -- <cmd>` for one
+  command; across many tool calls `slot lock acquire <name>` ... `slot lock release <name>`.
 - To stop a job, stop the PID of its slot wrapper (never kill by name or pattern).
 - Brief these same rules into every sub-agent that runs tests, commits or pushes."""
 

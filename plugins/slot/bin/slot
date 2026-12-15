@@ -73,7 +73,7 @@ HELP_EPILOG = """\
 COMMANDS
   slot run [--weight light|heavy] [--uses containers|host] [--urgent] [--label L]
            [--class gate|batch] [--est SECONDS] [--max-wait SECONDS] [--precheck CMD]
-           [--no-auto-lane] -- CMD [ARGS...]
+           [--no-auto-lane] [--lock NAME]... -- CMD [ARGS...]
       Take a ticket, wait your turn, run CMD as a child, release when it exits. stdin, stdout and
       stderr are inherited by the child (never captured). Exit code = the child's exit code
       (128+N if the child was killed by signal N). Default label = basename(cwd) + first 3 words
@@ -81,7 +81,13 @@ COMMANDS
       light lane on their own, see AUTOMATIC LIGHT LANE). --est = expected run seconds: shown in
       `slot status` and used to order the heavy queue (shortest first). --precheck runs a quick
       shell check first; if it fails nothing is queued or run. --uses (v3) says whether the job may start Docker/Testcontainers
-      containers; without it slot infers it from the cwd (see HEAVY PAIRING).
+      containers; without it slot infers it from the cwd (see HEAVY PAIRING). --lock NAME (repeatable)
+      also holds that named lock while CMD runs (see NAMED LOCKS); --max-wait covers that wait too.
+  slot lock acquire NAME [--max-hold SECONDS] [--max-wait SECONDS] [--label L]
+  slot lock release NAME
+  slot lock status [--json]
+      A lease on a named lock for work that spans many commands (an agent driving a browser). See
+      NAMED LOCKS.
   slot status [--json]
       Both lanes: holder(s) (label, class, uses, pid, age, cwd, command), the ordered queue
       (position, class, uses, label, waited, cwd, est) and, for the heavy lane, a `waiting:` line
@@ -102,7 +108,8 @@ COMMANDS
       seat and parked_s; light queue entries gain resume and old_ticket. Holder entries of both
       lanes (and parked ones) carry owner_pid, owner_cwd, owner_gone, owner_gone_at,
       owner_moved_to, owner_moved_at, owner_kept_by, owner_kept_at and owner_bg_matches (see
-      SESSION WATCH).
+      SESSION WATCH). Named locks (0.2.0) add the top-level key locks: [{name, holder, waiters}]
+      for every lock that is held or waited for (see NAMED LOCKS); [] when none is.
   slot stats [--since 7d|24h|YYYY-MM-DD] [--session NAME] [--top N] [--json]
       Analyses log.jsonl: waits per lane, per session, per kind of job, and light-lane candidates.
   slot log [--tail N]
@@ -123,7 +130,8 @@ COMMANDS
       or daemon the session moved into, else null), owner_moved_at, owner_kept_by, owner_kept_at,
       owner_bg_matches (see SESSION WATCH) and orphan (null, or what happened because the session
       was gone: left_queue = never run, exit 69, started_at and run_s null; kept = ran to the end;
-      stopped = stopped by SLOT_ORPHAN=stop).
+      stopped = stopped by SLOT_ORPHAN=stop). Named locks add: locks (the --lock names, else null)
+      and lock_wait_s (seconds spent waiting for them).
 
 LANES (v2, heavy lane extended in v3)
   Two lanes, each with its own FIFO queue:
@@ -294,6 +302,8 @@ STATE LAYOUT (<state dir>, default ~/.claude/state/slot)
                                           the requester; <token>.parked.json parked holders)
   other files:                            log.jsonl (one record per finished job), metrics/,
                                           foreign-past.json, guard.jsonl (the plugin's guard hook)
+  named locks (0.2.0):                    locks/<name>/ (admit.lock, holder.json, holder.lock,
+                                          queue/), locks.jsonl (lock events)
   log.jsonl is shared. v1 tickets and holder.json have no weight/urgent fields: always heavy.
   v1/v2 tickets and holders have no `uses` field: always containers.
 
@@ -360,6 +370,48 @@ SESSION WATCH (the session that started the job)
              child's exact process group, wait, release; usually exit 143), orphan: stopped.
   A session that is alive but hung cannot be told apart from a busy one: it is not detected.
 
+NAMED LOCKS (0.2.0)
+  Lanes decide how many jobs run at once; a named lock gives ONE owner at a time a resource the
+  lanes know nothing about: a browser profile, a dev server port, a test database. Names: 1-64
+  letters, digits, `.`, `_` or `-`, starting with a letter or digit (anything else: exit 2).
+  Each lock has its own waiting line, served first come, first served.
+    slot run --lock browser -- npx playwright test
+      The job holds the lock exactly while CMD runs. Several --lock options are taken together, in
+      name order. ORDER WITH THE LANES: the job first waits for its locks WITHOUT a lane ticket (a
+      job that waits for a lock never holds or blocks a seat); once every lock is free and it is
+      first in line for each, it takes its lane ticket and stays first in line (later waiters queue
+      behind it), and it takes the locks when it gets its seat. A job that already holds a seat (a
+      nested `slot run --lock` inside a job, or a job at that last step) never queues behind other
+      waiters: it only waits for the current holder, which is running. So a job that holds a seat
+      never waits for one that waits for a seat, and the lanes cannot deadlock on a lock.
+      A nested `slot run --lock` (inside a slot job) runs at once when the enclosing job already
+      holds that lock (SLOT_HELD_LOCKS); otherwise it takes the lock for its own command only.
+    slot lock acquire browser [--max-hold 7200] [--max-wait 600] [--label "smoke test"]
+      A LEASE for work that spans many tool calls. Blocks (in line) until the lock is yours, then
+      exits 0 holding it; 124 = --max-wait expired, 70 = internal error, 69 = the session that
+      asked is gone, 128+N = signal; in all of these nothing is held. The lease belongs to the
+      Claude Code session (CLAUDE_PID, watched like a job's session, see SESSION WATCH: it follows a
+      session moved to the background) or, outside Claude Code, to the shell that ran slot (its
+      parent process). Acquiring again from the same owner returns 0 at once and renews the lease.
+      A `slot run --lock browser` of the same owner runs under the lease without waiting.
+      A lease frees itself when its owner is gone (after SLOT_OWNER_GRACE) or when its max hold
+      passes: --max-hold, else SLOT_LOCK_MAX_HOLD, default 7200 s (2 h, wall clock, from the last
+      acquire), so a crashed or forgetful agent never blocks a lock for long. No process stays
+      behind to watch it: the next waiter removes a dead lease, and `slot status` shows it free.
+      SLOT_OWNER_WATCH=0 at acquire time: only the max hold frees it.
+    slot lock release browser
+      0 = released, or it was not held; 1 = another owner holds it (nothing changes).
+    slot lock status [--json]
+      The held locks and their waiters (also in `slot status`).
+  LIMITS. Leases are not ordered: a session that holds lease A and waits for B while another
+  holds B and waits for A waits until one max hold passes; take several resources with one
+  `slot run` (several --lock) or always in the same order. A job that borrows its own session's
+  lease can, when that lease is released while the job still waits for its seat and an earlier
+  waiter takes the lock, wait in its seat for that waiter's lease (rare; the max hold bounds it).
+  Likewise a nested `slot run --lock` whose lock is held by a lease waits in the enclosing job's
+  seat until that lease ends: put the --lock on the outer `slot run` instead.
+  Events (acquired, renewed, released, freed with the reason) go to <state dir>/locks.jsonl.
+
 KNOWN GAP
   The lock fd is close-on-exec (not inherited), so a wrapper that is SIGKILLed releases the lock
   immediately and the next waiter proceeds (both lanes). The price: if the wrapper is SIGKILLed,
@@ -378,6 +430,7 @@ ENVIRONMENT
                           else ~/.claude/sessions)
   SLOT_OWNER_WATCH=0      do not watch the job's session at all
   SLOT_RULES              rules file (default ${XDG_CONFIG_HOME:-~/.config}/slot/rules.json)
+  SLOT_LOCK_MAX_HOLD      seconds a lease (`slot lock acquire`) is held at most (default 7200)
   SLOT_KEEP_AWAKE=0       do not keep the machine awake while a job runs
   SLOT_AUTO_LIGHT=0       never move a job to the light lane automatically
   SLOT_SJF=0              heavy queue in arrival order instead of shortest job first
@@ -454,7 +507,9 @@ EXIT CODES
   69             the session that started it (CLAUDE_PID) ended while it was queued; CMD was
                  NOT run (see SESSION WATCH)
   127 / 126      CMD not found / not executable (checked before queueing)
-  2              usage error
+  2              usage error (also an invalid lock name)
+  `slot lock acquire` uses 0 (held), 124, 70, 69, 2 and 128+N the same way; `slot lock release`
+  returns 1 when another owner holds the lock.
 
 LONG WAITS (agents)
   The agent Bash tool caps a foreground call at 10 minutes. A `slot run` that may queue longer
@@ -589,6 +644,8 @@ class State(object):
         self.light_admitpath = os.path.join(self.dir, 'admit-light.lock')
         self.light_max_path = os.path.join(self.dir, 'light_max')
         self.parkdir = os.path.join(self.dir, 'light-park')
+        self.lockdir = os.path.join(self.dir, 'locks')            # named locks (0.2.0)
+        self.lock_log = os.path.join(self.dir, 'locks.jsonl')
 
     @property
     def lanes(self):
@@ -3422,18 +3479,617 @@ def keep_awake_failed(p):
     return rc is not None and rc > 0
 
 
+# --------------------------------------------------------------------------- named locks (v0.2.0)
+# A named lock gives one owner at a time a resource the lanes know nothing about (a browser profile,
+# a dev server, a test database). See NAMED LOCKS in --help. Layout, per lock:
+#   <state dir>/locks/<name>/admit.lock   short-lived: every change to the lock happens under it
+#   <state dir>/locks/<name>/holder.json  the holder record (kind "job" or "lease")
+#   <state dir>/locks/<name>/holder.lock  flocked by a job holder's wrapper while it holds the lock
+#   <state dir>/locks/<name>/queue/       the waiters' FIFO tickets (flocked by the waiting process)
+# A job holder lives while its wrapper holds holder.lock (so a SIGKILLed wrapper frees it at once).
+# A lease lives while its owner (the Claude Code session, else the shell that ran `slot lock acquire`)
+# lives and its max hold has not passed; whoever looks at the lock next removes a dead holder.
+
+LOCK_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+LOCK_MAX_HOLD_DEFAULT = 7200.0
+
+
+def lock_name_ok(name):
+    return isinstance(name, str) and LOCK_NAME_RE.match(name) is not None
+
+
+class NamedLock(object):
+    def __init__(self, st, name):
+        self.name = name
+        self.dir = os.path.join(st.lockdir, name)
+        self.queue = os.path.join(self.dir, 'queue')
+        self.admitpath = os.path.join(self.dir, 'admit.lock')
+        self.lockpath = os.path.join(self.dir, 'holder.lock')
+        self.holderpath = os.path.join(self.dir, 'holder.json')
+
+    def ensure(self):
+        if not os.path.isdir(self.queue):
+            os.makedirs(self.queue, 0o700, exist_ok=True)
+
+
+@contextlib.contextmanager
+def lock_admit(lk):
+    """Hold the lock's admit.lock. Blocking: whoever holds it only reads and writes small files."""
+    fd = os.open(lk.admitpath, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def lock_event(st, event, lk, rec, why=None):
+    """One line in <state dir>/locks.jsonl (acquired, renewed, released, freed). Never raises."""
+    try:
+        line = {'ts': datetime.now().astimezone().isoformat(timespec='seconds'), 'event': event,
+                'lock': lk.name, 'kind': rec.get('kind'), 'label': rec.get('label'),
+                'session': rec.get('session'), 'owner_pid': rec.get('owner_pid'), 'pid': rec.get('pid'),
+                'held_s': round(time.time() - rec['acquired_at'], 1) if rec.get('acquired_at') else None}
+        if why:
+            line['why'] = why
+        fd = os.open(st.lock_log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, (json.dumps(line) + '\n').encode('utf-8'))
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
+
+
+def lock_waiters(lk, prune=False):
+    """Live FIFO tickets of a lock, oldest first. prune (under admit.lock): remove dead ones."""
+    try:
+        names = sorted(os.listdir(lk.queue))
+    except OSError:
+        return []
+    now = time.time()
+    out = []
+    for n in names:
+        path = os.path.join(lk.queue, n)
+        if not TICKET_RE.match(n):
+            if prune and n.startswith('.tmp-'):
+                try:
+                    if now - os.stat(path).st_mtime > 60:
+                        os.unlink(path)
+                except OSError:
+                    pass
+            continue
+        t = read_json(path)
+        dead = ticket_dead(path, t.get('pid')) if isinstance(t, dict) else None
+        if dead is None:
+            continue
+        if dead:
+            if prune:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            continue
+        t['_path'] = path
+        out.append(t)
+    return out
+
+
+def lock_owner():
+    """Who a lease taken by this process belongs to: the Claude Code session (CLAUDE_PID, with its
+    start time and project folder, as the session watch records it) or, outside Claude Code, the
+    process that ran slot (its parent: the shell of a terminal). Never raises."""
+    none = {'owner_kind': None, 'owner_pid': None, 'owner_start': None, 'owner_cwd': None}
+    try:
+        cpid = os.environ.get('CLAUDE_PID') or ''
+        if cpid.isdigit() and int(cpid) > 1:
+            ident = process_identity(int(cpid))
+            if ident and not ident[0].startswith('Z') and ident[1]:
+                return {'owner_kind': 'session', 'owner_pid': int(cpid), 'owner_start': ident[1],
+                        'owner_cwd': owner_folder(int(cpid))}
+        ppid = os.getppid()
+        ident = process_identity(ppid) if ppid > 1 else None
+        if ident and ident[1]:
+            return {'owner_kind': 'process', 'owner_pid': ppid, 'owner_start': ident[1], 'owner_cwd': None}
+    except Exception:
+        pass
+    return none
+
+
+def lock_owner_matches(h, me):
+    """True when the lease h belongs to the owner `me` (also after its session moved to the
+    background: the process the lease follows now counts as the owner too)."""
+    if not h or h.get('kind') != 'lease' or not me or not me.get('owner_pid'):
+        return False
+    mine = (me['owner_pid'], me.get('owner_start'))
+    return mine in ((h.get('owner_pid'), h.get('owner_start')), (h.get('watch_pid'), h.get('watch_start')))
+
+
+def held_lock_tokens(st):
+    """{lock name: token} of the locks the enclosing slot job holds (SLOT_HELD_LOCKS, set for the
+    child of a wrapper that holds or borrows locks; ignored for another state dir)."""
+    raw = os.environ.get('SLOT_HELD_LOCKS') or ''
+    h, _, rest = raw.partition(':')
+    out = {}
+    if h != st.hash:
+        return out
+    for part in rest.split(','):
+        name, _, tok = part.partition('=')
+        if lock_name_ok(name) and tok:
+            out[name] = tok
+    return out
+
+
+def lease_check(rec, now=None, force=False):
+    """(alive, why) of a lease record. Updates rec in place with what the check learned (the process
+    it follows now, when the owner was first missed, when it was checked). The max hold is checked
+    every time; the owner at most every SLOT_OWNER_POLL seconds, with the session watch's own code
+    (OwnerWatch): the session's process, then a same-folder background session or the daemon rule,
+    gone only after SLOT_OWNER_GRACE. force: check the owner now (the session itself asking: it may
+    have just moved to the background). Any error = alive."""
+    now = time.time() if now is None else now
+    exp = rec.get('expires_at')
+    if isinstance(exp, (int, float)) and now >= exp:
+        return False, 'max hold reached'
+    pid = rec.get('owner_pid')
+    if not rec.get('watched') or not pid:
+        return True, None
+    last = rec.get('checked_at')
+    if not force and isinstance(last, (int, float)) and \
+            0 <= now - last < max(0.05, env_num('SLOT_OWNER_POLL', 5.0)):
+        return True, None
+    rec['checked_at'] = round(now, 3)
+    try:
+        if rec.get('owner_kind') != 'session':
+            return (False, 'owner gone') if owner_gone(pid, rec.get('owner_start')) else (True, None)
+        w = OwnerWatch(pid, rec.get('owner_start'), 0.0, folder=rec.get('owner_cwd'),
+                       grace=max(0.0, env_num('SLOT_OWNER_GRACE', 30.0)))
+        if rec.get('watch_pid'):
+            w.pid, w.start = rec['watch_pid'], rec.get('watch_start')
+        mono = time.monotonic()
+        ms = rec.get('missing_since')
+        if isinstance(ms, (int, float)):
+            w.missing_since = mono - max(0.0, now - ms)
+        gone = w.check(force=True)
+        rec['watch_pid'], rec['watch_start'] = w.pid, w.start
+        rec['missing_since'] = None if w.missing_since is None else round(now - (mono - w.missing_since), 3)
+        if w.moved_to:
+            rec['owner_moved_to'] = w.moved_to
+            rec['owner_moved_at'] = round(w.moved_at or now, 3)
+        if gone:
+            return False, 'session gone'
+    except Exception:
+        pass
+    return True, None
+
+
+def lock_holder(st, lk, write=False, force=False):
+    """(live holder record or None, why the last holder was found dead or None). With write (the
+    caller holds the lock's admit.lock), a dead holder's record is removed (logged as `freed`) and a
+    lease's watch state is saved."""
+    h = read_json(lk.holderpath)
+    if not isinstance(h, dict):
+        return None, None
+    if h.get('kind') == 'lease':
+        before = dict(h)
+        alive, why = lease_check(h, force=force)
+        if alive:
+            if write and h != before:
+                try:
+                    atomic_write_json(lk.holderpath, h)
+                except OSError:
+                    pass
+            return h, None
+    elif holder_lock_held(lk):
+        return h, None
+    else:
+        why = 'its job ended without releasing it'
+    if write:
+        try:
+            os.unlink(lk.holderpath)
+        except OSError:
+            pass
+        lock_event(st, 'freed', lk, h, why)
+    return None, why
+
+
+def lock_turn(st, lk, ticket_path, me, held, seated, write=False, force=False):
+    """Where this waiter stands: ('free', None) the lock is its to take now; ('claim', holder) it is
+    already its own (a lease of the same owner, or held by the enclosing slot job); ('held', holder);
+    ('behind', ticket) an earlier waiter goes first. A seated waiter (one whose slot job already holds
+    a lane seat) does not queue behind other waiters: it only waits for the holder, so a job that
+    holds a seat never waits for one that waits for a seat."""
+    h, _ = lock_holder(st, lk, write=write, force=force)
+    if h is not None:
+        if lock_owner_matches(h, me) or (h.get('token') and held.get(lk.name) == h.get('token')):
+            return 'claim', h
+        return 'held', h
+    if not seated:
+        for t in lock_waiters(lk, prune=write):
+            if t['_path'] == ticket_path:
+                break
+            if not t.get('seated'):
+                return 'behind', t
+    return 'free', None
+
+
+def lock_who(h):
+    if not h:
+        return '?'
+    sess = session_text(h.get('session'))
+    who = ('[%s] ' % sess) if sess else ''
+    if h.get('kind') == 'lease':
+        return "%sthe lease '%s' (held %s)" % (who, h.get('label'), fmt_dur(time.time() - (h.get('acquired_at') or time.time())))
+    return "%sthe job '%s' (pid %s, held %s)" % (who, h.get('label'), h.get('pid'),
+                                                 fmt_dur(time.time() - (h.get('acquired_at') or time.time())))
+
+
+def lock_poll_interval():
+    base = env_num('SLOT_QUEUE_POLL', 1.0)
+    if not base > 0:
+        base = 1.0
+    return random.uniform(base, 2 * base)
+
+
+def wait_lock(st, lk, me, held, ticket_path, seated, deadline, watch, act, note=None):
+    """Block until act(state, holder) may run: state 'free' (the lock is this waiter's to take) or
+    'claim' (already its own). act runs under the lock's admit.lock; its result is returned.
+    act=None: only wait for the turn (returns the state). note(text) gets the waiting reason.
+    Raises OwnerGone, WaitTimeout (the deadline) or Interrupted (a signal)."""
+    last_msg = None
+    while True:
+        if watch is not None and watch.check():
+            raise OwnerGone()
+        with lock_admit(lk):
+            state, who = lock_turn(st, lk, ticket_path, me, held, seated, write=True)
+            if state in ('free', 'claim'):
+                return act(state, who) if act else state
+        why = ('held by %s' % lock_who(who)) if state == 'held' else \
+            ("behind an earlier waiter '%s'" % (who or {}).get('label'))
+        if note:
+            note("lock '%s' (%s)" % (lk.name, why))
+        now = time.time()
+        if last_msg is None or now - last_msg >= 60:
+            say("waiting for lock '%s': %s" % (lk.name, why))
+            last_msg = now
+        if deadline is not None and now >= deadline:
+            raise WaitTimeout()
+        interval = lock_poll_interval()
+        if deadline is not None:
+            interval = max(0.05, min(interval, deadline - now))
+        time.sleep(interval)
+
+
+def lock_ticket(st, lk, kind, label, seated, me):
+    lk.ensure()
+    return make_ticket(lk, {
+        'kind': kind, 'label': label, 'pid': os.getpid(), 'cwd': os.getcwd(), 'queued_at': time.time(),
+        'seated': bool(seated), 'session': own_session(), 'v': SLOT_VERSION,
+        'owner_pid': me.get('owner_pid'), 'owner_kind': me.get('owner_kind')})
+
+
+def drop_lock_ticket(tk):
+    if not tk:
+        return
+    path, fd = tk
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+class JobLocks(object):
+    """The named locks of one `slot run --lock ...` job: its FIFO tickets, then the locks it holds
+    (holder.lock fds) or borrows (the enclosing job's, or a lease of its own session)."""
+
+    def __init__(self, st, names, label, me):
+        self.st = st
+        self.names = names
+        self.label = label
+        self.me = me
+        self.held = held_lock_tokens(st)
+        self.tickets = {}           # name -> (path, fd)
+        self.taken = {}             # name -> (NamedLock, token, fd)
+        self.tokens = {}            # name -> token the child inherits (taken or borrowed)
+        self.wait_s = 0.0
+
+    def queue(self, seated):
+        for name in self.names:
+            if name not in self.tickets:
+                self.tickets[name] = lock_ticket(self.st, NamedLock(self.st, name), 'job', self.label,
+                                                 seated, self.me)
+
+    def wait_turns(self, deadline, watch):
+        """Seatless: wait until every lock is free and this job is first in line for it (or it is
+        already its own). Takes nothing: the locks are taken with the lane seat (take())."""
+        t0 = time.time()
+        for name in self.names:
+            wait_lock(self.st, NamedLock(self.st, name), self.me, self.held, self.tickets[name][0],
+                      False, deadline, watch, None)
+        self.wait_s += time.time() - t0
+
+    def take(self, deadline, watch, extra, note=None):
+        """Seated (the job holds a lane seat, or runs nested in a job that does): take every lock in
+        name order, waiting only for current holders (never behind other waiters)."""
+        t0 = time.time()
+        for name in self.names:
+            lk = NamedLock(self.st, name)
+            tk = self.tickets.get(name)
+
+            def act(state, h, lk=lk, name=name):
+                if state == 'claim':
+                    self.tokens[name] = h.get('token')
+                    return
+                fd = os.open(lk.lockpath, os.O_RDWR | os.O_CREAT, 0o600)
+                if not try_flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB):
+                    os.close(fd)
+                    raise RuntimeError("lock '%s': holder.lock busy without a holder record" % name)
+                rec = {'name': name, 'kind': 'job', 'token': uuid.uuid4().hex, 'label': self.label,
+                       'pid': os.getpid(), 'cwd': os.getcwd(), 'acquired_at': time.time(),
+                       'session': own_session(), 'v': SLOT_VERSION}
+                rec.update(self.me)
+                rec.update(extra)
+                try:
+                    atomic_write_json(lk.holderpath, rec)
+                except BaseException:
+                    os.close(fd)
+                    raise
+                self.taken[name] = (lk, rec['token'], fd)
+                self.tokens[name] = rec['token']
+                lock_event(self.st, 'acquired', lk, rec)
+            wait_lock(self.st, lk, self.me, self.held, tk[0] if tk else None, True, deadline, watch, act,
+                      note=note)
+            drop_lock_ticket(self.tickets.pop(name, None))
+        self.wait_s += time.time() - t0
+
+    def child_env(self):
+        tokens = dict(self.held)
+        tokens.update(self.tokens)
+        return '%s:%s' % (self.st.hash, ','.join('%s=%s' % kv for kv in sorted(tokens.items())))
+
+    def release(self):
+        for name in list(self.taken):
+            lk, token, fd = self.taken.pop(name)
+            try:
+                with lock_admit(lk):
+                    h = read_json(lk.holderpath)
+                    if isinstance(h, dict) and h.get('token') == token:
+                        os.unlink(lk.holderpath)
+                        lock_event(self.st, 'released', lk, h)
+            except Exception:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        for name in list(self.tickets):
+            drop_lock_ticket(self.tickets.pop(name))
+
+
+def run_nested_locked(st, args, cmd, names):
+    """A `slot run --lock` inside a job that already holds a seat (re-entrant): no lane, no log
+    record; take the locks the enclosing job does not already hold (seated: wait only for current
+    holders), run CMD, release them. Exit codes as `slot run`."""
+    label = args.label or default_label(cmd)
+    deadline = (time.time() + args.max_wait) if args.max_wait is not None else None
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, on_signal)
+    jl = JobLocks(st, names, label, lock_owner())
+    try:
+        try:
+            jl.queue(seated=True)
+            jl.take(deadline, None, {'nested': True})
+        except Interrupted as e:
+            return 128 + e.sig
+        except WaitTimeout:
+            say('--max-wait expired waiting for a lock; the command was NOT run (exit %d)' % EXIT_TIMEOUT)
+            return EXIT_TIMEOUT
+        except Exception as e:
+            say('internal error before command start (command NOT run): %s: %s' % (type(e).__name__, e))
+            return EXIT_INTERNAL
+        env = dict(os.environ)
+        env['SLOT_HELD_LOCKS'] = jl.child_env()
+        CTL.phase = 'spawn'
+        try:
+            proc = subprocess.Popen(cmd, env=env, start_new_session=True)
+        except FileNotFoundError:
+            say('command not found: %s' % cmd[0])
+            return 127
+        except PermissionError:
+            say('command not executable: %s' % cmd[0])
+            return 126
+        CTL.child_pgid = proc.pid
+        CTL.phase = 'run'
+        if CTL.pending:
+            on_signal(CTL.pending, None)
+        rc = proc.wait()
+        CTL.phase = 'done'
+        if CTL.pending:
+            return 128 + CTL.pending
+        return 128 - rc if rc < 0 else rc
+    finally:
+        CTL.phase = 'done'
+        jl.release()
+
+
+def lock_lease_record(lk, label, me, max_hold, watched, now):
+    rec = {'name': lk.name, 'kind': 'lease', 'token': uuid.uuid4().hex, 'label': label,
+           'pid': os.getpid(), 'cwd': os.getcwd(), 'acquired_at': now, 'renewed_at': None,
+           'max_hold': max_hold, 'expires_at': now + max_hold, 'session': own_session(),
+           'watched': watched, 'watch_pid': None, 'watch_start': None, 'missing_since': None,
+           'checked_at': round(now, 3), 'owner_moved_to': None, 'owner_moved_at': None, 'v': SLOT_VERSION}
+    rec.update(me)
+    return rec
+
+
+def cmd_lock_acquire(st, lk, args):
+    max_hold = args.max_hold if args.max_hold is not None else env_num('SLOT_LOCK_MAX_HOLD', LOCK_MAX_HOLD_DEFAULT)
+    if not max_hold > 0:
+        say('slot lock acquire: --max-hold must be more than 0 seconds')
+        return 2
+    if args.max_wait is not None and args.max_wait < 0:
+        say('slot lock acquire: --max-wait must be 0 or more seconds')
+        return 2
+    me = lock_owner()
+    label = args.label or '%s %s' % (os.path.basename(os.getcwd()), lk.name)
+    deadline = (time.time() + args.max_wait) if args.max_wait is not None else None
+    watched = os.environ.get('SLOT_OWNER_WATCH', '1') != '0' and me.get('owner_pid') is not None
+    watch = owner_watch()
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, on_signal)
+    tk = None
+    whose = ('this session' if me.get('owner_kind') == 'session' else
+             'this shell (pid %s)' % me.get('owner_pid') if me.get('owner_pid') else 'no watched owner')
+
+    def act(state, h):
+        now = time.time()
+        if state == 'claim' and h.get('kind') != 'lease':
+            return 'covered', h
+        if state == 'claim':
+            h.update({'renewed_at': now, 'max_hold': max_hold, 'expires_at': now + max_hold})
+            atomic_write_json(lk.holderpath, h)
+            lock_event(st, 'renewed', lk, h)
+            return 'renewed', h
+        rec = lock_lease_record(lk, label, me, max_hold, watched, now)
+        atomic_write_json(lk.holderpath, rec)
+        lock_event(st, 'acquired', lk, rec)
+        return 'acquired', rec
+    try:
+        try:
+            st.ensure()
+            lk.ensure()
+            with lock_admit(lk):              # already ours: renew at once, no ticket
+                state, h = lock_turn(st, lk, None, me, held_lock_tokens(st), True, write=True, force=True)
+                res = act(state, h) if state == 'claim' else None
+            if res is None:
+                tk = lock_ticket(st, lk, 'lease', label, nested_ok(st), me)
+                res = wait_lock(st, lk, me, held_lock_tokens(st), tk[0], nested_ok(st), deadline, watch, act)
+        except Interrupted as e:
+            return 128 + e.sig
+        except WaitTimeout:
+            say("lock '%s' not acquired: --max-wait expired (exit %d)" % (lk.name, EXIT_TIMEOUT))
+            return EXIT_TIMEOUT
+        except OwnerGone:
+            say("lock '%s' not acquired: the session that asked for it is gone (exit %d)" % (
+                lk.name, EXIT_OWNER_GONE))
+            return EXIT_OWNER_GONE
+        except Exception as e:
+            say("internal error, lock '%s' NOT acquired: %s: %s" % (lk.name, type(e).__name__, e))
+            return EXIT_INTERNAL
+        what, rec = res
+        if what == 'covered':
+            say("lock '%s' is held by the enclosing slot job ('%s'): nothing to acquire" % (lk.name, rec.get('label')))
+        else:
+            say("lock '%s' %s: a lease of %s for at most %s; release it with: slot lock release %s" % (
+                lk.name, 'acquired' if what == 'acquired' else 'already held: lease renewed', whose,
+                fmt_dur(max_hold), lk.name))
+        return 0
+    finally:
+        drop_lock_ticket(tk)
+
+
+def cmd_lock_release(st, lk, args):
+    if not os.path.isdir(lk.dir):
+        say("lock '%s' is not held" % lk.name)
+        return 0
+    me = lock_owner()
+    try:
+        with lock_admit(lk):
+            h, why = lock_holder(st, lk, write=True, force=True)
+            if h is None:
+                say("lock '%s' is not held%s" % (lk.name, (' (it was freed: %s)' % why) if why else ''))
+                return 0
+            if lock_owner_matches(h, me):
+                os.unlink(lk.holderpath)
+                lock_event(st, 'released', lk, h)
+                say("lock '%s' released (held %s)" % (lk.name, fmt_dur(time.time() - (h.get('acquired_at') or time.time()))))
+                return 0
+    except Exception as e:
+        say("internal error, lock '%s' NOT released: %s: %s" % (lk.name, type(e).__name__, e))
+        return EXIT_INTERNAL
+    say("lock '%s' is held by %s, not by this %s: not released" % (
+        lk.name, lock_who(h), 'session' if me.get('owner_kind') == 'session' else 'shell'))
+    return 1
+
+
+def lock_holder_view(h, now):
+    v = {'kind': h.get('kind'), 'label': h.get('label'), 'pid': h.get('pid'), 'cwd': h.get('cwd'),
+         'session': session_text(h.get('session')), 'owner_kind': h.get('owner_kind'),
+         'owner_pid': h.get('owner_pid'), 'acquired_at': h.get('acquired_at'),
+         'held_s': round(max(0.0, now - (h.get('acquired_at') or now)), 1), 'max_hold': None,
+         'expires_at': None, 'expires_in_s': None, 'owner_missing': False, 'owner_moved_to': None,
+         'nested': bool(h.get('nested')), 'lane': h.get('lane')}
+    if h.get('kind') == 'lease':
+        v.update({'max_hold': h.get('max_hold'), 'expires_at': h.get('expires_at'),
+                  'expires_in_s': round(max(0.0, (h.get('expires_at') or now) - now), 1),
+                  'owner_missing': h.get('missing_since') is not None,
+                  'owner_moved_to': h.get('owner_moved_to'), 'renewed_at': h.get('renewed_at')})
+    return v
+
+
+def locks_status(st, now):
+    """[{name, holder, waiters}] for every lock that is held or waited for, by name."""
+    try:
+        names = sorted(os.listdir(st.lockdir))
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        if not lock_name_ok(name):
+            continue
+        lk = NamedLock(st, name)
+        h, _ = lock_holder(st, lk)
+        ws = lock_waiters(lk)
+        if h is None and not ws:
+            continue
+        waiters = []
+        for i, t in enumerate(ws):
+            waiters.append({'position': i + 1, 'kind': t.get('kind'), 'label': t.get('label'),
+                            'pid': t.get('pid'), 'cwd': t.get('cwd'), 'seated': bool(t.get('seated')),
+                            'session': session_text(t.get('session')),
+                            'waited_s': round(max(0.0, now - (t.get('queued_at') or now)), 1)})
+        out.append({'name': name, 'holder': lock_holder_view(h, now) if h else None, 'waiters': waiters})
+    return out
+
+
+def cmd_lock(args):
+    st = State()
+    if args.lock_cmd == 'status':
+        return cmd_lock_status(st, args)
+    if not lock_name_ok(args.name):
+        say('invalid lock name %r: 1-64 letters, digits, `.`, `_` or `-`, not starting with `.`, `_` or `-`'
+            % args.name)
+        return 2
+    lk = NamedLock(st, args.name)
+    if args.lock_cmd == 'acquire':
+        return cmd_lock_acquire(st, lk, args)
+    return cmd_lock_release(st, lk, args)
+
+
 def cmd_run(args):
     cmd = args.cmd
     if not cmd:
         print('slot run: missing command (use: slot run [opts] -- CMD [ARGS...])', file=sys.stderr)
         return 2
     st = State()
+    locks = sorted(set(args.locks or []))
+    bad = [n for n in locks if not lock_name_ok(n)]
+    if bad:
+        say('invalid lock name %r: 1-64 letters, digits, `.`, `_` or `-`, not starting with `.`, `_` or `-`'
+            % bad[0])
+        return 2
     code, msg = resolve_exec(cmd)
     if code:
         say(msg)
         return code
 
     if nested_ok(st):  # re-entrant call from inside a current holder's job (either lane)
+        if locks:      # it holds the outer job's seat: take what the outer job does not hold
+            return run_nested_locked(st, args, cmd, locks)
         try:
             os.execvp(cmd[0], cmd)
         except FileNotFoundError:
@@ -3494,6 +4150,7 @@ def cmd_run(args):
     meta = {}            # v3 facts known at start: heavy_max, passed, paired_with at start
     exit_code = EXIT_INTERNAL
     park = None          # v4: our park request on an ancestor light holder (fd, path, label)
+    jl = JobLocks(st, locks, label, lock_owner()) if locks else None   # named locks (0.2.0)
     job = None           # v4: light run-phase state shared with the Parker
     parker = None
 
@@ -3556,11 +4213,17 @@ def cmd_run(args):
         try:
             st.ensure()
             park = request_park(st, label)
+            if jl is not None:
+                # Named locks, part 1: wait, WITHOUT a lane ticket, until every lock is free and this
+                # job is first in line for it. Waiting for a lock never holds a seat, and a job holding
+                # a seat never waits behind a waiter (see NAMED LOCKS in --help).
+                jl.queue(seated=False)
+                jl.wait_turns(deadline, watch)
             ticket_path, ticket_fd = make_ticket(lane, {
                 'label': label, 'class': cls, 'cwd': os.getcwd(), 'pid': os.getpid(),
                 'queued_at': queued_at, 'est': args.est, 'weight': weight, 'urgent': urgent,
                 'uses': uses, 'uses_src': uses_src, 'v': SLOT_VERSION, 'pred_s': pred_s,
-                'weight_src': weight_src, 'queued_mono': queued_mono,
+                'weight_src': weight_src, 'queued_mono': queued_mono, 'locks': locks or None,
                 'owner_pid': watch.owner_pid if watch else None,
                 'owner_start': watch.owner_start if watch else None,
                 'owner_cwd': watch.folder if watch else None})
@@ -3571,7 +4234,7 @@ def cmd_run(args):
                      'started_at': time.time(), 'preflight': True, 'queued_at': queued_at,
                      'weight': weight, 'urgent': urgent, 'lane': lane.name,
                      'uses': uses, 'uses_src': uses_src, 'seat': seat_n, 'v': SLOT_VERSION,
-                     'owner_start': watch.owner_start if watch else None}
+                     'owner_start': watch.owner_start if watch else None, 'locks': locks or None}
                 h.update(owner_fields())
                 return h
 
@@ -3612,6 +4275,18 @@ def cmd_run(args):
                     drop_ticket()
 
                 seat, lock_fd = wait_turn_heavy(st, ticket_path, deadline, on_acquire, watch=watch)
+            if jl is not None:
+                # Named locks, part 2, with the seat: take them all (in name order). Only a holder that
+                # took the lock after our turn came (a nested job, which runs in a seat) can be in the
+                # way, and it is running, so this wait is short.
+                def note_lock(text):
+                    if holder.get('waiting_on') != text:
+                        holder['waiting_on'] = text
+                        try:
+                            atomic_write_json(seat.holderpath, holder)
+                        except OSError:
+                            pass
+                jl.take(deadline, watch, {'lane': lane.name}, note=note_lock)
             if not lane.light:        # v4: the light gate ran before the seat was taken
                 if os.environ.get('SLOT_SKIP_FOREIGN_CHECK') != '1':
                     def note_wait(text):
@@ -3662,6 +4337,7 @@ def cmd_run(args):
                     'wait_asleep_s': round(awake_since(queued_at, queued_mono)[1], 1),
                     'session': own_session(), 'owner_gone': True,
                     'owner_gone_at': round(watch.gone_at or now, 3), 'orphan': orphan,
+                    'locks': locks or None, 'lock_wait_s': round(jl.wait_s, 3) if jl else None,
                     **owner_fields()})
             except OSError:
                 pass
@@ -3685,6 +4361,8 @@ def cmd_run(args):
             pass
         env = dict(os.environ)
         env['SLOT_HELD'] = '%s:%s' % (st.hash, token)
+        if jl is not None:
+            env['SLOT_HELD_LOCKS'] = jl.child_env()
         try:
             proc = subprocess.Popen(cmd, env=env, start_new_session=True)
         except FileNotFoundError:
@@ -3790,7 +4468,8 @@ def cmd_run(args):
                 'session': own_session(),
                 'owner_gone': bool(watch and watch.gone_at),
                 'owner_gone_at': round(watch.gone_at, 3) if watch and watch.gone_at else None,
-                'orphan': orphan}
+                'orphan': orphan, 'locks': locks or None,
+                'lock_wait_s': round(jl.wait_s, 3) if jl else None}
             rec.update(owner_fields())
             if lane.light:
                 rec.update({'light_seat': first_seat, 'light_max': meta.get('light_max'),
@@ -3811,6 +4490,8 @@ def cmd_run(args):
         return exit_code
     finally:
         CTL.phase = 'done'
+        if jl is not None:
+            jl.release()                   # named locks first, then the seat
         if job is not None:
             seat, lock_fd = job['seat'], job['lock_fd']
         if parker is not None:
@@ -3877,7 +4558,7 @@ def holder_view(lane, seat, h, now):
         'owner_gone_at': h.get('owner_gone_at'), 'owner_moved_to': h.get('owner_moved_to'),
         'owner_moved_at': h.get('owner_moved_at'), 'owner_cwd': h.get('owner_cwd'),
         'owner_kept_by': h.get('owner_kept_by'), 'owner_kept_at': h.get('owner_kept_at'),
-        'owner_bg_matches': h.get('owner_bg_matches')}
+        'owner_bg_matches': h.get('owner_bg_matches'), 'locks': h.get('locks')}
     if not lane.light:
         view.update({'uses': 'host' if h.get('uses') == 'host' else 'containers',
                      'uses_src': h.get('uses_src') or ('v2' if 'uses' not in h else None),
@@ -4056,7 +4737,99 @@ def build_status(st):
         pass
     return {'holder': hv['holder'], 'queue': hv['queue'], 'overdue': hv['overdue'],
             'state_dir': st.dir,
-            'lanes': {'heavy': hv, 'light': lv}}
+            'lanes': {'heavy': hv, 'light': lv},
+            'locks': name_lock_sessions(locks_status(st, now))}
+
+
+def name_lock_sessions(locks):
+    """Session names for the lock holders and waiters whose process still runs (a job's wrapper, a
+    waiting `slot lock acquire`); a lease keeps the name recorded when it was taken."""
+    try:
+        items = [x['holder'] for x in locks if x.get('holder') and x['holder'].get('kind') == 'job']
+        items += [w for x in locks for w in x.get('waiters') or []]
+        names = session_names_for([x.get('pid') for x in items])
+        for x in items:
+            n = names.get(x.get('pid')) if isinstance(x.get('pid'), int) else None
+            if n:
+                x['session'] = session_text(n)
+    except Exception:
+        pass
+    return locks
+
+
+def print_locks(locks, label_w):
+    """The LOCKS table of the readable status: one row per held lock, one per waiter under it."""
+    if not locks:
+        print(c('1;33', 'LOCKS') + c('2', ' · none held'))
+        return
+    held = sum(1 for x in locks if x.get('holder'))
+    waiting = sum(len(x.get('waiters') or []) for x in locks)
+    print(c('1;33', 'LOCKS') + ' · %d held' % held + (' · %d waiting' % waiting if waiting else ''))
+    rows = []
+    for x in locks:
+        h = x.get('holder')
+        if h:
+            marks = []
+            if h.get('owner_missing'):
+                marks.append(('session missing: freed after the grace', '93'))
+            elif h.get('owner_moved_to'):
+                marks.append(('session in background', '2'))
+            if h.get('nested'):
+                marks.append(('nested job', '2'))
+            exp = short_dur(h['expires_in_s']) if h.get('expires_in_s') is not None else '-'
+            rows.append([(x['name'], '1'),
+                         ('[%s]' % h['session'] if h.get('session') else '-', 'session'),
+                         (fit("%s '%s'" % (h.get('kind'), h.get('label')), label_w), ''),
+                         (short_dur(h.get('held_s')), ''), (exp, '2'),
+                         (' '.join(t for t, _ in marks), marks[0][1] if marks else '')])
+        else:
+            rows.append([(x['name'], '1'), ('-', ''), ('free: the first waiter takes it', '2'),
+                         ('', ''), ('', ''), ('', '')])
+        for w in x.get('waiters') or []:
+            rows.append([('', ''), ('[%s]' % w['session'] if w.get('session') else '-', 'session'),
+                         (fit("#%d %s '%s'" % (w['position'], w.get('kind'), w.get('label')), label_w), '2'),
+                         (short_dur(w['waited_s']), waited_colour(w['waited_s'])), ('', ''),
+                         ('waiting' + (' (inside a running job)' if w.get('seated') else ''), '2')])
+    print_table(rows, ['lock', 'session', 'holder / waiting', 'for', 'expires', ''],
+                ['l', 'l', 'l', 'r', 'r', 'l'])
+
+
+def print_locks_verbose(locks):
+    for x in locks:
+        h = x.get('holder')
+        if h:
+            line = "lock '%s': %s %s'%s' pid %s held %s" % (
+                x['name'], h.get('kind'), tag(h.get('session')), h.get('label'), h.get('pid'),
+                fmt_dur(h.get('held_s') or 0))
+            if h.get('kind') == 'lease':
+                line += ', expires in %s (max hold %s), owner %s pid %s' % (
+                    fmt_dur(h.get('expires_in_s') or 0), fmt_dur(h.get('max_hold') or 0),
+                    h.get('owner_kind') or 'none', h.get('owner_pid'))
+            if h.get('owner_missing'):
+                line += ' [SESSION MISSING]'
+            elif h.get('owner_moved_to'):
+                line += ' [SESSION IN BACKGROUND: pid %s]' % h['owner_moved_to']
+            if h.get('nested'):
+                line += ' [nested]'
+        else:
+            line = "lock '%s': free (the first waiter takes it)" % x['name']
+        print(line)
+        for w in x.get('waiters') or []:
+            print("  #%d %s %s'%s' pid %s waited %s%s cwd %s" % (
+                w['position'], w.get('kind'), tag(w.get('session')), w.get('label'), w.get('pid'),
+                fmt_dur(w['waited_s']), ' (inside a running job)' if w.get('seated') else '', w.get('cwd')))
+
+
+def cmd_lock_status(st, args):
+    global STATUS_COLOR
+    STATUS_COLOR = sys.stdout.isatty() and not os.environ.get('NO_COLOR')
+    locks = name_lock_sessions(locks_status(st, time.time()))
+    if args.json:
+        print(json.dumps({'locks': locks, 'state_dir': st.dir}, indent=2))
+        return 0
+    width = shutil.get_terminal_size((200, 40)).columns
+    print_locks(locks, 46 if width >= 140 else 30)
+    return 0
 
 
 def print_holder(lane, h, data, prefix, name):
@@ -4282,6 +5055,8 @@ def print_readable(data):
                 marks.append(('OVERRUN: label it heavy', '1;91'))
             if lane == 'heavy' and LIGHT_LOOKING.search(h.get('label') or ''):
                 marks.append(('light?', '93'))
+            if h.get('locks') and not h.get('preflight'):
+                marks.append(('lock %s' % ','.join(h['locks']), '2'))
             spf = h.get('started_past_foreign')
             if spf:
                 marks.append(('running beside outside process %s (%s)' % (
@@ -4348,6 +5123,9 @@ def print_readable(data):
         print_table(rows, heads, ['r', 'l', 'l', 'r', 'r', 'l', 'l', 'l'])
         if lane == 'light' and d.get('waiting') and 'gated' in d['waiting']:
             print('  ' + c('93', d['waiting']))
+    if data.get('locks'):
+        print()
+        print_locks(data['locks'], label_w)
     print()
     recent = data.get('recent') or []
     if recent:
@@ -4402,6 +5180,7 @@ def cmd_status(args):
         if verbose:
             print_lane('heavy', d['lanes']['heavy'], '')
             print_lane('light', d['lanes']['light'], 'light ')
+            print_locks_verbose(d.get('locks') or [])
             print('state: %s' % d['state_dir'])
         else:
             print_readable(d)
@@ -4707,6 +5486,8 @@ def cmd_log(args):
             tags.append('kept-by=%s' % r['owner_kept_by'])
         if r.get('owner_gone'):
             tags.append('session-gone=%s' % (r.get('orphan') or '?'))
+        if r.get('locks'):
+            tags.append('locks=%s' % '+'.join(str(x) for x in r['locks']))
         print("%s exit=%s wait %s run %s [%s] '%s' cwd %s :: %s" % (
             r.get('ts'), r.get('exit'), fmt_dur(r.get('wait_s') or 0), fmt_dur(r.get('run_s') or 0),
             ','.join(tags), r.get('label'), r.get('cwd'), r.get('cmd')))
@@ -4736,6 +5517,8 @@ def build_parser():
     r.add_argument('--no-auto-lane', action='store_true',
                    help='never move this job to the light lane automatically')
     r.add_argument('--max-wait', type=float, dest='max_wait', help='give up after this many seconds (exit 124)')
+    r.add_argument('--lock', dest='locks', action='append', metavar='NAME',
+                   help='also hold the named lock while the job runs (repeatable; see NAMED LOCKS)')
     r.add_argument('cmd', nargs=argparse.REMAINDER)
     s = sub.add_parser('status', help='show holder and queue')
     s.add_argument('--json', action='store_true')
@@ -4750,6 +5533,24 @@ def build_parser():
                    help='how many finished jobs to list under the queues (default 10, 0 hides them)')
     s.add_argument('--verbose', '-v', action='store_true',
                    help='the full layout: commands, full paths, seats, lane files (SLOT_STATUS_VERBOSE=1 also)')
+    lk = sub.add_parser('lock', help='named locks for shared resources (browser, dev server, test DB)',
+                        description='Named locks: see NAMED LOCKS in `slot --help`.')
+    lsub = lk.add_subparsers(dest='lock_cmd')
+    la = lsub.add_parser('acquire', help='wait for the lock, then hold it as a lease of this session',
+                         description='Blocks until the lock is free and it is your turn (FIFO), then '
+                                     'exits 0 holding it. Exit 124 = --max-wait expired, 70 = internal '
+                                     'error, 69 = the session is gone, 2 = usage.')
+    la.add_argument('name')
+    la.add_argument('--max-hold', type=float, dest='max_hold', metavar='SECS',
+                    help='the lease frees itself after this many seconds (default 7200, SLOT_LOCK_MAX_HOLD)')
+    la.add_argument('--max-wait', type=float, dest='max_wait', metavar='SECS',
+                    help='give up waiting after this many seconds (exit 124)')
+    la.add_argument('--label', help='shown in `slot status` (default: the folder and the lock name)')
+    lr = lsub.add_parser('release', help='release a lease this session holds',
+                         description='Exit 0 = released or not held, 1 = held by another owner.')
+    lr.add_argument('name')
+    ls = lsub.add_parser('status', help='held locks, their owners and waiters')
+    ls.add_argument('--json', action='store_true')
     lg = sub.add_parser('log', help='show audit log')
     lg.add_argument('--tail', type=int, default=20)
     sa = sub.add_parser('stats', help='analyse the job log: waits, sessions, kinds of job, light candidates')
@@ -4783,6 +5584,11 @@ def main(argv):
         return cmd_status(args)
     if args.command == 'log':
         return cmd_log(args)
+    if args.command == 'lock':
+        if not getattr(args, 'lock_cmd', None):
+            print('usage: slot lock {acquire,release,status} ... (slot lock --help)', file=sys.stderr)
+            return 2
+        return cmd_lock(args)
     if args.command == 'stats':
         return cmd_stats(args)
     p.print_help()
