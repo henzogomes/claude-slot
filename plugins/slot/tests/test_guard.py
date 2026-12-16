@@ -260,12 +260,23 @@ class LightLane(RepoFixture, unittest.TestCase):
         self.assertEqual(self.kinds('yarn vitest run', self.root), ['vitest'])
         self.assertEqual(self.kinds('yarn vitest run src/', self.root), ['vitest'])
 
-    def test_wrapper_prefix_keeps_it_heavy_as_slot_would(self):
-        """`slot run -- timeout 60 git push` is not matched by the rule, so the guard warns too."""
+    def test_timeout_and_env_are_seen_through_as_slot_would(self):
+        """`slot run -- timeout 60 git push` matches the rule, so the guard is quiet too."""
         self.rules()
         d = self.repo('lint-only', hook='pre-push')
-        self.assertIsNone(m.auto_lane_reason(['timeout', '60', 'git', 'push'], d))
-        self.assertEqual(self.kinds('timeout 60 git push', d), ['git push'])
+        self.assertEqual(m.auto_lane_reason(['timeout', '60', 'git', 'push'], d), 'push (hook runs lint only)')
+        self.assertEqual(self.kinds('timeout 60 git push', d), [])
+        self.assertEqual(self.kinds('env A=1 timeout 60 git push origin x 2>&1', d), [])
+        self.assertEqual(self.kinds("timeout 60 sh -c 'cd . && env A=1 git push'", d), [])
+        self.assertEqual(self.kinds("timeout 60 sh -c 'git add a && git push'", d), ['git push'])
+
+    def test_unreadable_wrapper_keeps_it_heavy_as_slot_would(self):
+        self.rules()
+        d = self.repo('lint-only', hook='pre-push')
+        self.assertIsNone(m.auto_lane_reason(['nice', 'git', 'push'], d))
+        self.assertIsNone(m.auto_lane_reason(['timeout', '--bogus', '60', 'git', 'push'], d))
+        self.assertEqual(self.kinds('timeout --bogus 60 git push', d), ['git push'])
+        self.assertEqual(self.kinds('nice git push', d), ['git push'])
 
     def test_auto_light_off_brings_the_warning_back(self):
         self.rules()
