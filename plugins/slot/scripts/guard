@@ -184,7 +184,8 @@ def find_heavy(command, slot, cwd=None):
         kind = slot.command_kind(' '.join(toks))
         if not kind:
             continue
-        if here and kind in GIT_HOOK_KINDS and repo_has_hooks(git_dir_arg(toks, here), kind) is False:
+        if (here and kind in GIT_HOOK_KINDS and
+                repo_has_hooks(git_dir_arg(slot.strip_command_prefix(list(toks)), here), kind) is False):
             continue
         if runs_light(toks, slot, here):
             continue

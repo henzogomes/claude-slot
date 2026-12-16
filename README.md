@@ -407,6 +407,10 @@ or `-C`, another option, a missing command or duration, an option value or durat
 variable, or `$(...)` in an assignment. A rule that names `env` or `timeout` itself never matches.
 Other wrappers (`nice`, `nohup`, `time`, ...) are not looked through.
 
+In an `sh -c` body the `&` or `|` of a redirect does not separate commands: `2>&1`, `>&2`, `<&3` and
+`>|file` in any shell, `&>file` and `&>>file` in `bash -c` and `zsh -c`. Under `sh -c`, `&>` keeps the
+job heavy, because POSIX sh reads it as a background `&`.
+
 ## Platforms
 
 macOS and Linux, Python 3.9 or newer. On Linux slot reads `/proc` (no `procps` needed), uses

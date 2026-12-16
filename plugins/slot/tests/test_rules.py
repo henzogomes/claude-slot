@@ -206,6 +206,36 @@ class RulesFile(unittest.TestCase):
         # a variable inside an assignment or behind the program name is still read
         self.check_light(['env HOME=$TMPDIR/h timeout 900 $PWD/' + t])
 
+    def test_redirects_in_an_sh_body_are_not_separators(self):
+        t = 'build/tests/mw2_tests'
+        self.check_light([c % t for c in (
+            '%s > log 2>&1', '%s >log 2>&1', 'timeout 900 %s >&2', '%s 1>&2 2>&-', '%s 2>&1 >/dev/null',
+            '%s >| log', '%s <&0', '%s 2>&1;echo done', 'env A=1 timeout 900 %s > "$LOG" 2>&1 && echo ok')])
+        self.check_light([['bash', '-c', t + ' &>log'], ['zsh', '-c', t + ' &>>log'],
+                          ['timeout', '900', 'bash', '-c', t + ' &> "$LOG"; echo done']])
+        with Env(SLOT_RULES=self.write(json.dumps(self.MW2))):
+            self.assertEqual(m.auto_light_reason(['sh', '-c', 'yarn install 2>&1'], '/w/x'), 'yarn install')
+            self.assertEqual(m.auto_light_reason(['sh', '-c', 'yarn vitest run a.test.ts 2>&1'], '/w/x'),
+                             'vitest on 1-3 test files')
+
+    def test_a_background_ampersand_stays_a_separator(self):
+        self.assertEqual(m.shell_segments(['sh', '-c', 'a & b']), [['a'], ['b']])
+        self.assertEqual(m.shell_segments(['sh', '-c', 'a 2>&1 & b']), [['a', '2>&1'], ['b']])
+        self.assertEqual(m.shell_segments(['bash', '-c', 'a &>log& b']), [['a', '&>log'], ['b']])
+        t = 'build/tests/mw2_tests'
+        self.check_light(['%s 2>&1 & %s' % (t, t)])
+        self.check_heavy([c % t for c in (
+            '%s & make -j12', '%s 2>&1 & make', '%s 2>&1&make', '%s >&2&&make', '%s >| log | make',
+            '%s \\>& make', '%s ">"& make', "%s '>'&make", '%s 2>&1 | tail -5', '%s &&>log make')])
+        self.check_heavy([['bash', '-c', t + ' &>log& make'], ['bash', '-c', t + ' &&>log make']])
+
+    def test_unclear_redirects_stay_heavy(self):
+        t = 'build/tests/mw2_tests'
+        # the target of a redirect must be a plain word
+        self.check_heavy([c % t for c in ('%s >&(make)', '%s >& $(make)', '%s >&`make`', '%s >& "$(make)"')])
+        # POSIX sh (dash) reads `a &>f b` as `a &` and then `b`, so only bash and zsh have `&>`
+        self.check_heavy([['sh', '-c', t + ' &>log'], ['sh', '-c', t + ' &>log make']])
+
     def test_auto_light_rules_match_the_wrapped_command_only(self):
         p = self.write(json.dumps({'auto_light': [{'argv': ['timeout']}, {'argv': ['env']}]}))
         with Env(SLOT_RULES=p):
