@@ -71,6 +71,28 @@ class CommandKind(unittest.TestCase):
             self.assertTrue(toks_ok, cmd)
 
 
+    def test_wrapper_options_with_values_are_skipped(self):
+        for cmd, kind in (
+                ('timeout -k 5 -s KILL 900 git push', 'git push'), ('timeout -s KILL 900 pytest -q', 'pytest'),
+                ('timeout --signal KILL --kill-after 5 900 pytest', 'pytest'), ('timeout -fs KILL .5m pytest', 'pytest'),
+                ('timeout -k5 -sKILL 900 yarn test', 'yarn test'), ('timeout --signal=KILL 900 pytest', 'pytest'),
+                ('env -iu HOME timeout -s "$SIG" 900 pytest', 'pytest'), ('env -C web yarn build', 'yarn build'),
+                ('env --chdir web -a x yarn build', 'yarn build'), ('nice -n 5 pytest', 'pytest'),
+                ('caffeinate -u pytest', 'pytest'), ('env -S "pytest -q"', 'pytest'),
+                ('timeout -s KILL 900 sh -c "cd a && timeout -k 5 60 pytest"', 'pytest')):
+            self.assertEqual(m.command_kind(cmd), kind, cmd)
+        self.assertIsNone(m.command_kind('timeout -s KILL 900 git push --no-verify'))
+        self.assertIsNone(m.command_kind('timeout -s KILL 900 git status'))
+
+    def test_prefix_stripper_agrees_with_the_light_lane_unwrapping(self):
+        for cmd in ('env -i -- A=1 x y', 'env - -u=1 x y', 'env -iv -u NAME --unset=B --unset C x y',
+                    'env -uNAME timeout -fpv -k 5 -s KILL 900 x y', 'timeout --kill-after 5 --signal 9 -- 1.h x y',
+                    'timeout 900 env A=1 timeout -k5 .5m /usr/bin/env B= x y'):
+            toks = cmd.split()
+            self.assertEqual(m.unwrap_command(toks), ['x', 'y'], cmd)
+            self.assertEqual(m.strip_command_prefix(toks), ['x', 'y'], cmd)
+
+
 class Parsing(unittest.TestCase):
     def find(self, cmd):
         return [k for k, _ in g.find_heavy(cmd, m)]
@@ -95,6 +117,11 @@ class Parsing(unittest.TestCase):
             self.assertEqual(texts(cmd), ['git push --dry-run origin main'], cmd)
         self.assertEqual(texts('pytest -q < /dev/null'), ['pytest -q'])
         self.assertEqual(texts('git log --grep "a>b" && pytest -q'), ['pytest -q'])
+
+    def test_wrapper_options_do_not_hide_a_heavy_command(self):
+        self.assertEqual(self.find('timeout -k 5 -s KILL 900 git push 2>&1 | tail -5'), ['git push'])
+        self.assertEqual(self.find('cd a && timeout -s KILL 900 pytest -q'), ['pytest'])
+        self.assertEqual(self.find('timeout -k 5 -s KILL 900 slot run --label t -- pytest -q'), [])
 
     def test_wrapped_commands_are_left_alone(self):
         for cmd in ('slot run --label t --est 60 -- pytest -q',
@@ -260,12 +287,31 @@ class LightLane(RepoFixture, unittest.TestCase):
         self.assertEqual(self.kinds('yarn vitest run', self.root), ['vitest'])
         self.assertEqual(self.kinds('yarn vitest run src/', self.root), ['vitest'])
 
-    def test_wrapper_prefix_keeps_it_heavy_as_slot_would(self):
-        """`slot run -- timeout 60 git push` is not matched by the rule, so the guard warns too."""
+    def test_git_dir_is_read_behind_wrappers(self):
+        self.repo('lint-only', hook='pre-push')
+        self.repo('hookless')
+        cwd = os.path.join(self.root, 'hookless')
+        self.assertEqual(self.kinds('timeout -s KILL 900 git -C ../lint-only push', cwd), ['git push'])
+        self.assertEqual(self.kinds('env A=1 timeout 60 git -C ../lint-only push', cwd), ['git push'])
+        self.assertEqual(self.kinds('timeout 60 git push', cwd), [])
+
+    def test_timeout_and_env_are_seen_through_as_slot_would(self):
+        """`slot run -- timeout 60 git push` matches the rule, so the guard is quiet too."""
         self.rules()
         d = self.repo('lint-only', hook='pre-push')
-        self.assertIsNone(m.auto_lane_reason(['timeout', '60', 'git', 'push'], d))
-        self.assertEqual(self.kinds('timeout 60 git push', d), ['git push'])
+        self.assertEqual(m.auto_lane_reason(['timeout', '60', 'git', 'push'], d), 'push (hook runs lint only)')
+        self.assertEqual(self.kinds('timeout 60 git push', d), [])
+        self.assertEqual(self.kinds('env A=1 timeout 60 git push origin x 2>&1', d), [])
+        self.assertEqual(self.kinds("timeout 60 sh -c 'cd . && env A=1 git push'", d), [])
+        self.assertEqual(self.kinds("timeout 60 sh -c 'git add a && git push'", d), ['git push'])
+
+    def test_unreadable_wrapper_keeps_it_heavy_as_slot_would(self):
+        self.rules()
+        d = self.repo('lint-only', hook='pre-push')
+        self.assertIsNone(m.auto_lane_reason(['nice', 'git', 'push'], d))
+        self.assertIsNone(m.auto_lane_reason(['timeout', '--bogus', '60', 'git', 'push'], d))
+        self.assertEqual(self.kinds('timeout --bogus 60 git push', d), ['git push'])
+        self.assertEqual(self.kinds('nice git push', d), ['git push'])
 
     def test_auto_light_off_brings_the_warning_back(self):
         self.rules()
