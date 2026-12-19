@@ -393,9 +393,23 @@ the job. Keys that start with `_` or `$` are comments.
 | key | meaning |
 | --- | --- |
 | `uses.host`, `uses.containers` | Substrings of the working directory. A heavy job without `--uses` started in a directory with a `containers` marker counts as starting Docker/Testcontainers containers (checked first); one with a `host` marker runs on the host only. Anything else counts as `containers`. This only matters when the second heavy seat is switched on (see "HEAVY PAIRING" in `slot --help`). |
-| `auto_light` | Kinds of job measured to be short, which move to the light lane on their own. `argv[0]` is the program's base name; every later word must be among its first `len(argv)` arguments (`["git", "push"]` matches `git push` and `git -q push`). `cwd` (optional) must be a substring of the job's working directory. `kind` is the reason printed and logged. Built in, without a rules file: `yarn install`, and vitest on 1-3 explicit test files. |
+| `auto_light` | Kinds of job measured to be short, which move to the light lane on their own. `argv[0]` is the program's base name; every later word must be among its first `len(argv)` arguments (`["git", "push"]` matches `git push` and `git -q push`). `cwd` (optional) must be a substring of the job's working directory. `kind` is the reason printed and logged. Built in, without a rules file: `yarn install`, and vitest on 1-3 explicit test files. Both the built-in kinds and the rules see the command behind `env` and `timeout` (see below). |
 | `refuse` | Commands that would fail at once, refused before they wait in line: slot prints `NOT QUEUED: <message>` and exits 2. `argv[0]` is the base name of a word of the command line (the first such word); every later word must appear after it in the same simple command. |
 | `browser_lock` | The [browser lock](#browser-lock) hook: `false` turns it off; an object sets `tools`, `close`, `lock`, `max_wait` and `max_hold`. |
+
+The automatic light lane looks through `env` and `timeout`, so
+`env HOME=/tmp/h timeout -k 5 900 build/tests/my_tests` matches a rule for `my_tests`, and so does
+`timeout 900 sh -c 'cd build && env A=1 tests/my_tests'`. The wrappers may be nested in any order,
+in front of `sh -c` and inside its body, and every simple command of the body still has to be light.
+It reads `env` with `-i`, `-u NAME`, `-v`, `-`, `--` and assignments, and `timeout` with `-k`, `-s`,
+`-f`, `-p`, `-v`, `--` and the duration (long forms too). Anything else keeps the job heavy: `env -S`
+or `-C`, another option, a missing command or duration, an option value or duration taken from a
+variable, or `$(...)` in an assignment. A rule that names `env` or `timeout` itself never matches.
+Other wrappers (`nice`, `nohup`, `time`, ...) are not looked through.
+
+In an `sh -c` body the `&` or `|` of a redirect does not separate commands: `2>&1`, `>&2`, `<&3` and
+`>|file` in any shell, `&>file` and `&>>file` in `bash -c` and `zsh -c`. Under `sh -c`, `&>` keeps the
+job heavy, because POSIX sh reads it as a background `&`.
 
 ## Platforms
 
