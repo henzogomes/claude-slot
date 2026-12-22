@@ -303,31 +303,23 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
 @media(max-width:860px){.slide{padding-top:calc(72px + env(safe-area-inset-top,0px));padding-bottom:calc(92px + env(safe-area-inset-bottom,0px))}}
 @media(max-width:600px){.minis{display:none}.nav .count{display:block;flex:1;text-align:center}.sim{font-size:11px}}
 .facts small{overflow-wrap:anywhere}
-/* title slide: a faint checkerboard floor, tilted, drifting along its own rows.
+/* title slide: a checkerboard floor under a fixed light.
+   Only one layer moves, in small steps of about a third of a pixel, so the GPU redraws it 30 times a second at most.
+   ::before is the still part: grain, the panel mirrored on the floor, the light, and a little shade.
    Rotations come before the translate, and the drift is one full tile, so the loop has no seam. */
-.floor{--cell:110px;--tilt:rotateX(52deg) rotateZ(45deg);grid-area:1/1;align-self:stretch;position:relative;overflow:hidden;pointer-events:none;perspective:1400px;perspective-origin:50% 30%;margin:calc(-1*clamp(28px,5vh,64px)) calc(-1*clamp(24px,4vw,64px)) -84px calc(-1*max(5vw,16px))}
-.floor i{position:absolute;left:50%;top:50%;width:max(220vmax,2400px);aspect-ratio:1;translate:-50% -50%;transform:var(--tilt);background:repeating-conic-gradient(color-mix(in srgb,var(--ink) 3.5%,transparent) 0 25%,transparent 0 50%) 50% 50%/calc(2*var(--cell)) calc(2*var(--cell));will-change:transform;animation:floor 24s linear infinite paused}
+.floor{--cell:110px;--tilt:rotateX(52deg) rotateZ(45deg);--glare:#fff;--pool:88%;--shade:7%;--tile:5%;--mirror:18%;grid-area:1/1;align-self:stretch;position:relative;overflow:hidden;pointer-events:none;perspective:1400px;perspective-origin:50% 30%;margin:calc(-1*clamp(28px,5vh,64px)) calc(-1*clamp(24px,4vw,64px)) -84px calc(-1*max(5vw,16px))}
+:root[data-mode=dark] .floor{--glare:#cdd6f4;--pool:15%;--shade:0%;--tile:5.5%;--mirror:12%}
+.floor::before{content:"";position:absolute;inset:0;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 1.6 -.55'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='.07'/%3E%3C/svg%3E"),
+  linear-gradient(270deg,color-mix(in srgb,var(--red) var(--mirror),transparent),color-mix(in srgb,var(--red) calc(var(--mirror)*.35),transparent) 14%,transparent 36%),
+  radial-gradient(ellipse 75% 36% at 46% 0%,color-mix(in srgb,var(--glare) var(--pool),transparent),color-mix(in srgb,var(--glare) calc(var(--pool)*.5),transparent) 48%,transparent),
+  radial-gradient(ellipse 27% 98% at 50% 12%,color-mix(in srgb,var(--glare) calc(var(--pool)*.85),transparent),color-mix(in srgb,var(--glare) calc(var(--pool)*.4),transparent) 50%,transparent),
+  linear-gradient(transparent 15%,color-mix(in srgb,var(--ink) var(--shade),transparent))}
+.floor i{position:absolute;left:50%;top:50%;width:max(220vmax,2400px);aspect-ratio:1;translate:-50% -50%;transform:var(--tilt);background:repeating-conic-gradient(color-mix(in srgb,var(--ink) var(--tile),transparent) 0 25%,transparent 0 50%) 50% 50%/calc(2*var(--cell)) calc(2*var(--cell));will-change:transform;animation:floor 24s steps(720) infinite paused}
 .on .floor i{animation-play-state:running}
 @keyframes floor{from{transform:var(--tilt) translate3d(0,0,0)}to{transform:var(--tilt) translate3d(calc(2*var(--cell)),0,0)}}
 .cover>.floor+div{grid-area:1/1;position:relative}
 @media(min-width:861px){.cover>.board{grid-area:1/2}}
-@media(max-width:860px){.floor{--cell:80px;mask-image:linear-gradient(#000 60%,transparent);margin:calc(-1*(72px + env(safe-area-inset-top,0px))) calc(-1*max(5vw,16px)) calc(-1*clamp(24px,4vw,64px))}}
-/* polish: the light stays still and the tiles pass under it.
-   ::before = the light on the floor, .lit = the glossy tiles that catch it, ::after = the panel mirrored on the floor. */
-.floor{--glare:#fff;--lit-from:90deg;--pool:62%;--shade:7%;--shine:85%;--joint:45%;--mirror:18%}
-:root[data-mode=dark] .floor{--glare:#cdd6f4;--lit-from:0deg;--pool:13%;--shade:0%;--shine:8%;--joint:9%;--mirror:12%}
-.floor::before,.floor::after,.floor .lit{content:"";position:absolute;inset:0}
-.floor::before{background:
-  radial-gradient(ellipse 75% 34% at 46% 0%,color-mix(in srgb,var(--glare) var(--pool),transparent),color-mix(in srgb,var(--glare) calc(var(--pool)*.45),transparent) 45%,transparent),
-  radial-gradient(ellipse 24% 95% at 50% 12%,color-mix(in srgb,var(--glare) calc(var(--pool)*.8),transparent),color-mix(in srgb,var(--glare) calc(var(--pool)*.35),transparent) 50%,transparent),
-  linear-gradient(transparent 15%,color-mix(in srgb,var(--ink) var(--shade),transparent))}
-.floor .lit{perspective:inherit;perspective-origin:inherit;mask-image:radial-gradient(ellipse 75% 38% at 46% 0%,#000,#0007 50%,transparent),radial-gradient(ellipse 30% 100% at 50% 12%,#000,#0006 50%,transparent)}
-.floor .lit i{background:
-  linear-gradient(color-mix(in srgb,var(--glare) var(--joint),transparent) 1.5px,transparent 0) calc(50% + var(--cell)/2 - .75px) calc(50% + var(--cell)/2 - .75px)/var(--cell) var(--cell),
-  linear-gradient(90deg,color-mix(in srgb,var(--glare) var(--joint),transparent) 1.5px,transparent 0) calc(50% + var(--cell)/2 - .75px) calc(50% + var(--cell)/2 - .75px)/var(--cell) var(--cell),
-  repeating-conic-gradient(from var(--lit-from),color-mix(in srgb,var(--glare) var(--shine),transparent) 0 25%,transparent 0 50%) 50% 50%/calc(2*var(--cell)) calc(2*var(--cell))}
-.floor::after{background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 1.6 -.55'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='.07'/%3E%3C/svg%3E"),linear-gradient(270deg,color-mix(in srgb,var(--red) var(--mirror),transparent),color-mix(in srgb,var(--red) calc(var(--mirror)*.35),transparent) 14%,transparent 36%)}
-@media(max-width:860px){.floor{--mirror:0%}}
+@media(max-width:860px){.floor{--cell:80px;--mirror:0%;mask-image:linear-gradient(#000 60%,transparent);margin:calc(-1*(72px + env(safe-area-inset-top,0px))) calc(-1*max(5vw,16px)) calc(-1*clamp(24px,4vw,64px))}}
 </style>
 
 <div class="peeks"><div class="lang" role="group" aria-label="Idioma" data-en-aria="Language"><button type="button" data-lang="pt" aria-pressed="true">PT</button><button type="button" data-lang="en" aria-pressed="false">EN</button></div><button type="button" class="mode" id="mode" role="switch" aria-checked="false" aria-label="Modo escuro" title="Modo escuro"><span class="knob"></span><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></g></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1z"/></svg></button><button class="peek" id="peek" type="button" title="Mostrar a fila ao vivo (tecla Q)" data-en-title="Show the live queue (Q key)"><i></i><span data-en="See the queue">Ver a fila</span></button></div>
@@ -352,7 +344,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
 <main class="deck" id="deck" tabindex="-1">
 
 <section class="slide cover" aria-label="Título" data-en-aria="Title">
-  <div class="floor" aria-hidden="true"><i></i><div class="lit"><i></i></div></div>
+  <div class="floor" aria-hidden="true"><i></i></div>
   <div>
     <span class="vchip rise" id="vchip">slot v0.3.1</span>
     <h1 class="rise" data-en="Many agents, one laptop">Muitos agentes, um notebook</h1>
