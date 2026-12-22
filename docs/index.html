@@ -305,7 +305,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
 .facts small{overflow-wrap:anywhere}
 </style>
 
-<div class="peeks"><div class="lang" role="group" aria-label="Idioma" data-en-aria="Language"><button type="button" data-lang="pt" aria-pressed="true">PT</button><button type="button" data-lang="en" aria-pressed="false">EN</button></div><button type="button" class="mode" id="mode" role="switch" aria-checked="false" aria-label="Modo escuro" title="Modo escuro"><span class="knob"></span><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></g></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1z"/></svg></button><button class="peek" id="peek" type="button" title="Mostrar a fila ao vivo (tecla F)" data-en-title="Show the live queue (F key)"><i></i><span data-en="See the queue">Ver a fila</span></button></div>
+<div class="peeks"><div class="lang" role="group" aria-label="Idioma" data-en-aria="Language"><button type="button" data-lang="pt" aria-pressed="true">PT</button><button type="button" data-lang="en" aria-pressed="false">EN</button></div><button type="button" class="mode" id="mode" role="switch" aria-checked="false" aria-label="Modo escuro" title="Modo escuro"><span class="knob"></span><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></g></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1z"/></svg></button><button class="peek" id="peek" type="button" title="Mostrar a fila ao vivo (tecla Q)" data-en-title="Show the live queue (Q key)"><i></i><span data-en="See the queue">Ver a fila</span></button></div>
 <dialog class="view" id="view" aria-label="slot status">
   <div class="menubar" aria-hidden="true">
     <span class="mleft"><span class="apple">&#xF8FF;</span><b>kitty</b><span>Shell</span><span>Edit</span><span>Window</span><span>Help</span></span>
@@ -1353,9 +1353,20 @@ function makeSim(el) {
   const endDrag = () => { drag = null; view.classList.remove('dragging'); };
   view.addEventListener('pointerup', endDrag);
   view.addEventListener('pointercancel', endDrag);
+  // keep the same slide when the window changes size (fullscreen included)
+  let keep = 0, settle = null;
+  const snap = () => slides[keep].scrollIntoView({behavior: 'instant', inline: 'start', block: 'nearest'});
+  addEventListener('resize', () => { if (settle === null) keep = cur; clearTimeout(settle); snap(); settle = setTimeout(() => { snap(); settle = null; }, 200); });
   document.addEventListener('keydown', e => {
     if (view.open) return;
-    if (e.key === 'f' || e.key === 'F') { e.preventDefault(); openView(); return; }
+    const key = e.key.toLowerCase(), plain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat;
+    if (key === 'f' && plain) {
+      e.preventDefault();
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen?.().catch(() => {});
+      return;
+    }
+    if (key === 'q' && plain) { e.preventDefault(); openView(); return; }
     if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.preventDefault(); go(cur + 1); }
     if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); go(cur - 1); }
   });
