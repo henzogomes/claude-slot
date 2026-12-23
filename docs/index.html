@@ -226,12 +226,15 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 .kind{border:2px solid var(--red);border-radius:10px;padding:20px;display:grid;align-content:start;gap:4px}
 .kind.light{border-color:var(--ink)}
 .kind.wide{grid-column:1/-1;grid-template-columns:auto minmax(0,1fr);column-gap:16px;align-items:center;padding-block:14px}
-.kind.wide h3,.kind.wide .seats{margin:0 0 8px}.kind.wide pre{grid-column:1/-1}
+.kind.wide h3{grid-row:1/3;margin:0}.kind.wide .gist,.kind.wide .seats{grid-column:2;margin:0}.kind.wide pre{grid-column:1/-1;margin-top:8px}
 .kind h3{font:800 clamp(30px,3.2vw,44px)/1 "Sofia Sans Condensed",sans-serif;margin:0 0 8px;color:var(--red)}
 .kind.light h3{color:var(--ink)}
-.kind .seats{margin:0 0 10px;font-weight:600;font-size:15px}
+.kind .gist{margin:0;font-weight:700;color:var(--ink);line-height:1.3}
+.kind .seats{margin:0 0 8px;font-size:15px;line-height:1.35;color:var(--mute)}
 .kind ul{margin:0 0 14px;padding-left:18px;display:grid;gap:4px}
 .kind pre{margin:0;font-size:13px}
+@media(max-width:640px){.kind pre{white-space:pre-wrap}}
+@media(min-width:901px) and (max-height:800px){.kinds{gap:12px}.kind{padding:14px 18px}.kind h3{margin-bottom:4px}.kind ul{margin-bottom:10px;gap:2px}.kind pre{padding-block:10px}.kind.wide{padding-block:12px}}
 /* details */
 .det{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17em),1fr));gap:22px 28px;margin-top:10px}
 .det div{border-top:3px solid var(--red);padding-top:12px}
@@ -281,9 +284,11 @@ pre{background:var(--term);color:var(--termink);border-radius:10px;padding:16px 
 pre .c{color:#8f8782}pre .k{color:var(--codek)}
 .caret::after{content:"▋";color:var(--codek);animation:blink 1s steps(1) infinite}
 @keyframes blink{50%{opacity:0}}
-.shot{width:100%;display:block}
+/* slot status on slide 6: 103 columns that fill the window, and room for the row of the typed job, so the window never changes size */
+.simbox{container-type:inline-size;background:#1e1e2e}
+.simlive{margin:0;padding:12px 14px 10px;box-sizing:content-box;height:calc(31*1.36em);overflow:hidden;background:transparent;color:#cdd6f4;border-radius:0;font:500 calc((100cqw - 28px)/62.4)/1.36 "JetBrains Mono",ui-monospace,monospace;white-space:pre}
+.simlive b{font-weight:700}
 .kwin{border-radius:12px;overflow:hidden;background:#1e1e2e;border:1px solid #00000040;box-shadow:0 24px 50px -24px #141110aa,0 0 0 .5px #0006}
-.kwin .shot{padding:10px 10px 12px}
 .lockterm{margin:0;border-radius:0;background:#1e1e2e;color:#cdd6f4;font:14px/1.7 "JetBrains Mono",monospace;padding:16px 18px 18px;min-height:7.5em;white-space:pre}
 .ctabtn{display:inline-grid;gap:2px;margin:10px 0 14px;padding:16px 24px;border-radius:12px;background:var(--red);color:var(--on);text-decoration:none;font:800 clamp(24px,2.4vw,32px)/1.1 "Sofia Sans Condensed",sans-serif;box-shadow:0 14px 30px -16px var(--red);transition:transform .15s}
 .ctabtn small{font:600 15px/1.3 "JetBrains Mono",monospace;opacity:.85;overflow-wrap:anywhere}
@@ -466,7 +471,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
 <section class="slide" aria-label="Tipos de job" data-en-aria="Job types">
   <div>
     <h2 class="rise" data-en="Three kinds of job: heavy, light and lowcpu">Três tipos de job: heavy, light e lowcpu</h2>
-    <p class="rise" style="--i:1" data-en="slot only needs to know one thing about each job: is it heavy on the machine or not?">O slot só precisa saber uma coisa de cada job: ele pesa na máquina ou não?</p>
+    <p class="rise" style="--i:1" data-en="slot needs to know two things about each job: does it use the CPU? Does it end soon?">O slot precisa saber duas coisas de cada job: ele ocupa a CPU? Ele acaba logo?</p>
     <ul class="pts">
       <li class="rise" style="--i:2" data-en="&lt;b&gt;heavy&lt;/b&gt; is the default. When in doubt, heavy."><b>heavy</b> é o padrão. Na dúvida, heavy.</li>
       <li class="rise" style="--i:3" data-en="&lt;b&gt;light&lt;/b&gt; is for lint and small unit tests: under about 2 minutes and no containers. Mark it with &lt;code&gt;--weight light&lt;/code&gt;."><b>light</b> é para lint e testes unitários pequenos: menos de uns 2 minutos e sem containers. Marca com <code>--weight light</code>.</li>
@@ -476,11 +481,10 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
     </ul>
   </div>
   <div class="kinds">
-    <div class="kind rise" style="--i:2"><h3>heavy</h3><p class="seats" data-en="1 seat: one at a time, across the whole machine">1 seat: um por vez, na máquina inteira</p><ul><li data-en="full test suites">suítes de teste completas</li><li data-en="builds and typecheck">builds e typecheck</li><li data-en="tests with Docker or Testcontainers">testes com Docker ou Testcontainers</li><li data-en="pushes whose hook runs tests">pushes cujo hook roda testes</li></ul><pre>slot run -- yarn test</pre></div>
-    <div class="kind light rise" style="--i:3"><h3>light</h3><p class="seats" data-en="2 seats: they run beside the heavy one, while memory is healthy">2 seats: rodam ao lado do heavy, enquanto a memória está folgada</p><ul><li>lint: eslint, ruff, black</li><li data-en="small unit tests">testes unitários pequenos</li><li data-en="commits whose hook only runs lint">commits cujo hook só roda lint</li></ul><pre>slot run --weight light \
+    <div class="kind rise" style="--i:2"><h3>heavy</h3><p class="gist" data-en="Works hard">Trabalha muito</p><p class="seats" data-en="1 seat: one at a time, across the whole machine">1 seat: um por vez, na máquina inteira</p><ul><li data-en="full test suites">suítes de teste completas</li><li data-en="builds and typecheck">builds e typecheck</li><li data-en="tests with Docker or Testcontainers">testes com Docker ou Testcontainers</li><li data-en="pushes whose hook runs tests">pushes cujo hook roda testes</li></ul><pre>slot run -- yarn test</pre></div>
+    <div class="kind light rise" style="--i:3"><h3>light</h3><p class="gist" data-en="Works, but ends soon">Trabalha, mas acaba logo</p><p class="seats" data-en="2 seats: they run beside the heavy one, while memory is healthy">2 seats: rodam ao lado do heavy, enquanto a memória está folgada</p><ul><li>lint: eslint, ruff, black</li><li data-en="small unit tests">testes unitários pequenos</li><li data-en="commits whose hook only runs lint">commits cujo hook só roda lint</li></ul><pre>slot run --weight light \
   -- ruff check .</pre></div>
-    <div class="kind light wide rise" style="--i:4"><h3>lowcpu</h3><p class="seats" data-en="2 seats: they run beside the others">2 seats: rodam ao lado dos outros</p><pre>slot run --weight lowcpu \
-  -- ./device-session.sh</pre></div>
+    <div class="kind light wide rise" style="--i:4"><h3>lowcpu</h3><p class="gist" data-en="Takes long, but mostly waits">Demora, mas quase só espera</p><p class="seats" data-en="2 seats: they run beside the others">2 seats: rodam ao lado dos outros</p><pre>slot run --weight lowcpu -- ./device-session.sh</pre></div>
   </div>
 </section>
 
@@ -512,7 +516,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
       <li class="rise" style="--i:4" data-en="&lt;code&gt;/slot:status&lt;/code&gt; shows who runs, who waits, and each job&#x27;s peak CPU and memory."><code>/slot:status</code> mostra quem roda, quem espera e o pico de CPU e memória de cada job.</li>
     </ul>
   </div>
-  <div class="rise kwin" style="--i:3"><div class="titlebar"><span class="lights"><i class="l r"></i><i class="l y"></i><i class="l g"></i></span><span class="wtitle">slot status</span></div><div class="tabbar"><span class="ktab">slot status</span><span class="kplus">+</span></div><img class="shot" src="slot-status.png" alt="slot status num terminal: jobs rodando nas duas lanes, as duas queues e os jobs terminados com espera, tempo de execução, pico de memória e pico de CPU" data-en-alt="slot status in a terminal: jobs running in both lanes, both queues, and finished jobs with wait, run time, peak memory and peak CPU"></div>
+  <div class="rise kwin" style="--i:3"><div class="titlebar"><span class="lights"><i class="l r"></i><i class="l y"></i><i class="l g"></i></span><span class="wtitle">slot status</span></div><div class="tabbar"><span class="ktab">slot status</span><span class="kplus">+</span></div><div class="simbox"><pre class="simlive" id="simlive" role="img" aria-label="slot status num terminal, com jobs inventados: jobs rodando nas três lanes, as três queues e os jobs terminados com espera, tempo de execução, pico de memória e pico de CPU" data-en-aria="slot status in a terminal, with made-up jobs: jobs running in the three lanes, the three queues, and finished jobs with wait, run time, peak memory and peak CPU"></pre></div></div>
 </section>
 
 <section class="slide" aria-label="Regras do time" data-en-aria="Team rules">
@@ -656,7 +660,7 @@ fetch('https://raw.githubusercontent.com/henzogomes/claude-slot/main/plugins/slo
   })
   .catch(() => {});
 
-function makeSim(el) {
+function makeSim(el, inSlide) {   // inSlide: the still one on slide 6, without the locks (they have their own slide)
   // A simulated `slot status`: 1 heavy seat, 2 light seats, 2 lowcpu seats, shortest estimate first,
   // a heavy job that waited 40 s goes ahead (the real rule is 10 min), batch jobs last.
   const C = {dim: '#9399b2', heavy: '#f5c2e7', light: '#94e2d5', lowcpu: '#89b4fa', cont: '#89b4fa', ok: '#a6e3a1', bad: '#f38ba8', busy: '#f9e2af'};
@@ -702,6 +706,7 @@ function makeSim(el) {
         ['web-app', 'lint web-app', 'light', 'ok', 0, 4, '329M', '96%', hm(2)]
       ]
     };
+    if (inSlide) { st.done.length = 5; st.lowcpu.push({...pick('soak test'), ran: 5}); st.hq.shift(); }   // room for the job typed on the slide
     tick = 0;
   };
   const dur = s => s < 60 ? s + 's' : Math.floor(s / 60) + 'm' + (s % 60 ? String(s % 60).padStart(2, '0') : '');
@@ -763,6 +768,13 @@ function makeSim(el) {
     q.push({...p, waited: 0, ran: 0, fresh: 4});
     draw();
   };
+  // the command typed on slide 6 enters the queue; it stays green so people can follow it
+  const MINE = 'push feature/x', tint = job => job === MINE ? C.ok : null;
+  const typed = () => {
+    if ([...st.hq, ...st.heavy].some(j => j.job === MINE)) return;
+    st.hq.push({session: 'web-app', where: 'code/web-app', job: MINE, lane: 'heavy', est: 90, dur: 9, uses: 'host', batch: 0, mem: '812M', cpu: '365%', waited: 0, ran: 0, fresh: 1});
+    draw();
+  };
   const step = () => {
     tick++;
     [...st.hq, ...st.lq, ...st.wq].forEach(j => { if (j.fresh) j.fresh--; });
@@ -788,14 +800,14 @@ function makeSim(el) {
     L.push(`<b>RUNNING</b>${run.length ? '' : ' · nothing'}`);
     if (run.length) {
       L.push('  ' + c('lane', 8, C.dim) + c('session', 14, C.dim) + c('job', 31, C.dim) + c('running', 8, C.dim, {r: 1}) + '  ' + c('uses', 12, C.dim) + c('where', 14, C.dim));
-      run.forEach(j => L.push('  ' + c(j.lane, 8, C[j.lane]) + sess(j.session) + c(j.job, 31, null, {b: 1}) + c(dur(j.ran), 8, null, {r: 1}) + '  ' + c(j.uses, 12, C.cont) + c(j.where, 14, C.dim)));
+      run.forEach(j => L.push('  ' + c(j.lane, 8, C[j.lane]) + sess(j.session) + c(j.job, 31, tint(j.job), {b: 1}) + c(dur(j.ran), 8, null, {r: 1}) + '  ' + c(j.uses, 12, C.cont) + c(j.where, 14, C.dim)));
     }
     L.push('');
     const queue = (title, col, q, why, wide) => {
       L.push(`<b style="color:${col}">${title}</b>` + (q.length ? ` · ${q.length} waiting <span style="color:${C.dim}">· ${why}</span>` : ' · empty'));
       if (!q.length) { L.push(''); return; }
       L.push('  ' + c('#', 3, C.dim) + c('session', 14, C.dim) + c('job', 31, C.dim) + c('waited', 7, C.dim, {r: 1}) + c('est', 6, C.dim, {r: 1}) + '  ' + c('uses', 12, C.dim) + c('where', 14, C.dim));
-      q.forEach((j, i) => L.push('  ' + c(i + 1, 3, C.dim) + sess(j.session) + c(j.job, 31) + c(dur(j.waited), 7, null, {r: 1}) + c(dur(j.est), 6, null, {r: 1}) + '  ' + c(j.uses, 12, j.uses === 'containers' ? C.cont : null) + c(j.where, 14, C.dim) + (j.batch ? c('batch', 6, C.dim) : '') + (j.fresh ? `<b style="color:${C.ok}">${newTag()}</b>` : '')));
+      q.forEach((j, i) => L.push('  ' + c(i + 1, 3, C.dim) + sess(j.session) + c(j.job, 31, tint(j.job)) + c(dur(j.waited), 7, null, {r: 1}) + c(dur(j.est), 6, null, {r: 1}) + '  ' + c(j.uses, 12, j.uses === 'containers' ? C.cont : null) + c(j.where, 14, C.dim) + (j.batch ? c('batch', 6, C.dim) : '') + (j.fresh ? `<b style="color:${C.ok}">${newTag()}</b>` : '')));
       L.push('');
     };
     const hq = [...st.hq].sort((a, b) => (a.batch - b.batch) || (a.est - b.est));
@@ -803,7 +815,7 @@ function makeSim(el) {
     queue('LIGHT QUEUE', C.light, st.lq, `${st.light.length} light jobs running (max 2)`, 0);
     queue('LOWCPU QUEUE', C.lowcpu, st.wq, `${st.lowcpu.length} lowcpu jobs running (max 2)`, 0);
     const lk = st.lock;
-    if (lk.holder) {
+    if (lk.holder && !inSlide) {
       const exp = s => { const m = Math.floor((7199 - s) / 60); return Math.floor(m / 60) + 'h' + String(m % 60).padStart(2, '0') + 'm'; };
       L.push(`<b style="color:${C.busy}">LOCKS</b> · 1 held` + (lk.wait.length ? ` · ${lk.wait.length} waiting` : ''));
       L.push('  ' + c('lock', 9, C.dim) + c('session', 14, C.dim) + c('holder / waiting', 40, C.dim) + c('for', 5, C.dim, {r: 1}) + '  ' + c('expires', 8, C.dim));
@@ -814,8 +826,8 @@ function makeSim(el) {
     }
     L.push(`<b>RECENTLY FINISHED</b> <span style="color:${C.dim}">· last ${st.done.length}</span>`);
     L.push('  ' + c('ended', 7, C.dim) + c('session', 14, C.dim) + c('job', 31, C.dim) + c('lane', 8, C.dim) + c('result', 8, C.dim) + c('waited', 7, C.dim, {r: 1}) + c('ran', 6, C.dim, {r: 1}) + c('peak mem', 10, C.dim, {r: 1}) + c('peak cpu', 10, C.dim, {r: 1}));
-    st.done.forEach(([s, job, lane, res, w, r, mem, cpu, at]) => L.push('  ' + c(at, 7, C.dim) + sess(s) + c(job, 31) + c(lane, 8, C[lane]) + c(res, 8, res === 'ok' ? C.ok : C.bad) + c(dur(w), 7, null, {r: 1}) + c(dur(r), 6, null, {r: 1}) + c(mem, 10, null, {r: 1}) + c(cpu, 10, null, {r: 1})));
-    L.push('', `<span style="color:${C.dim}">refreshing every 1s · simulation, made-up jobs · Esc to close</span>`);
+    st.done.forEach(([s, job, lane, res, w, r, mem, cpu, at]) => L.push('  ' + c(at, 7, C.dim) + sess(s) + c(job, 31, tint(job)) + c(lane, 8, C[lane]) + c(res, 8, res === 'ok' ? C.ok : C.bad) + c(dur(w), 7, null, {r: 1}) + c(dur(r), 6, null, {r: 1}) + c(mem, 10, null, {r: 1}) + c(cpu, 10, null, {r: 1})));
+    L.push('', `<span style="color:${C.dim}">${inSlide ? 'example, made-up jobs' : 'refreshing every 1s · simulation, made-up jobs · Esc to close'}</span>`);
     el.innerHTML = L.join('\n');
   };
   reset(); draw();
@@ -823,6 +835,7 @@ function makeSim(el) {
     start() { if (timer) return; reset(); draw(); timer = setInterval(step, 1000); },
     stop() { clearInterval(timer); timer = null; },
     resume() { if (!timer) timer = setInterval(step, 1000); },
+    reset() { reset(); draw(); }, typed,
     add, addBrowser
   };
 }
@@ -875,7 +888,7 @@ function makeSim(el) {
     clearInterval(typing);
     if (still) { typed.textContent = cmd; return; }
     let n = 0; typed.textContent = '';
-    typing = setInterval(() => { typed.textContent = cmd.slice(0, ++n); if (n >= cmd.length) clearInterval(typing); }, 38);
+    typing = setInterval(() => { typed.textContent = cmd.slice(0, ++n); if (n >= cmd.length) { clearInterval(typing); setTimeout(() => live.typed(), 350); } }, 38);
   };
 
   // count-ups
@@ -1335,6 +1348,9 @@ function makeSim(el) {
     count.textContent = `${cur + 1} / ${slides.length}`;
     minis.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-current', i === cur));
   };
+  // slide 6 stands still: only the typed command joins its queue. The moving queue is the big one (Q)
+  const liveEl = document.getElementById('simlive'), live = makeSim(liveEl, true), liveSlide = liveEl.closest('.slide');
+  const resetLive = () => { live.reset(); if (still) live.typed(); };
   const enter = s => {
     if (s.classList.contains('on')) return;                       // already shown: a small layout shift must not restart it
     s.classList.add('on');
@@ -1344,6 +1360,7 @@ function makeSim(el) {
     if (s.contains(n307)) runCI();
     if (s.contains(flow)) runFlow();
     if (s.contains(lockterm)) runLocks();
+    if (s === liveSlide) resetLive();
   };
   // only the current slide stays "on". It waits 0.3 s because a language change can jump away and back, and it checks every
   // slide, because one left halfway (a slow drag) may still have been the current one when it went out of view
@@ -1357,8 +1374,8 @@ function makeSim(el) {
   slides.forEach(s => io.observe(s));
 
   // PT / EN. Elements carry their English in data-en (data-en-aria, -title, -alt for attributes);
-  // the Portuguese is kept in data-pt the first time it is replaced. The slot simulation and the
-  // terminal screenshot stay in English, as the app is.
+  // the Portuguese is kept in data-pt the first time it is replaced. The slot simulations
+  // stay in English, as the app is.
   const langBtns = [...document.querySelectorAll('.lang button')];
   const cap = k => k[0].toUpperCase() + k.slice(1);
   const setLang = l => {
