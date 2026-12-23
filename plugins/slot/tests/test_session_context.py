@@ -30,7 +30,7 @@ class SessionContext(unittest.TestCase):
         text = hso['additionalContext']
         self.assertLessEqual(len(text.splitlines()), 25)
         for must in ('slot run --label "<what>" --est <secs> -- <real command>', 'run_in_background',
-                     '--weight light', '--class batch', '--urgent', '124', '70', 'slot status',
+                     '--weight light', '--weight lowcpu', '--class batch', '--urgent', '124', '70', 'slot status',
                      'slot stats', 'PID of its slot wrapper', 'sub-agent', 'never a wrapper script',
                      'take the `browser` lock', 'close tool'):
             self.assertIn(must, text)
