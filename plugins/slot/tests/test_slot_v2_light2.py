@@ -942,7 +942,7 @@ class TestSlotV2(SlotTestCase):
         self.wait_light_queue(1)
         data = self.status('--json')
         self.assertEqual(set(data), {'holder', 'queue', 'overdue', 'state_dir', 'lanes', 'locks', 'version', 'stale_hooks'})
-        self.assertEqual(set(data['lanes']), {'heavy', 'light'})
+        self.assertEqual(set(data['lanes']), {'heavy', 'light', 'lowcpu'})   # 0.4.0: +lowcpu
         self.assertTrue(set(data['lanes']['heavy']) >= {'holder', 'queue', 'overdue'})   # v3: additive keys
         self.assertTrue(set(data['lanes']['light']) >= {'holder', 'queue', 'overrun'})   # v4: additive keys
         self.assertEqual(data['holder'], data['lanes']['heavy']['holder'])    # legacy = heavy lane

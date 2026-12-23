@@ -149,6 +149,17 @@ class ProcTable(Restore):
         comm, ppid, ticks, start, rss = m.parse_proc_stat(STAT)
         self.assertEqual((comm, ppid, ticks, start, rss), ('my (odd) proc', 4200, 300, 98765, 2048))
 
+    def test_reaped_children_cpu_for_the_lowcpu_guard(self):
+        stat = STAT.replace('250 50 0 0 ', '250 50 40 10 ')           # utime stime cutime cstime
+        self.assertEqual(m.parse_reaped_ticks(stat), 50)
+        d = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
+        os.makedirs(os.path.join(d, '4242'))
+        with open(os.path.join(d, '4242', 'stat'), 'w') as f:
+            f.write(stat)
+        os.makedirs(os.path.join(d, '4300'))                          # ended mid-scan
+        self.patch(IS_LINUX=True)
+        self.assertEqual(m.cpu_stats(d), {4242: (4200, 0, 350 / float(os.sysconf('SC_CLK_TCK')))})
+
     def test_parse_cmdline(self):
         self.assertEqual(m.parse_cmdline(b'git\x00push\x00origin\x00x y\x00', 'git'), 'git push origin x y')
         self.assertEqual(m.parse_cmdline(b'', 'kworker/0:1'), '[kworker/0:1]')

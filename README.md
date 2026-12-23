@@ -18,6 +18,9 @@ in one queue per machine:
 - **A light lane.** Short jobs (lint, a few unit tests, commit gates) declared with
   `--weight light` get two seats of their own and may run beside the heavy job, as long as
   memory is healthy.
+- **A lowcpu lane.** Long jobs that mostly wait (real-time runs, device sessions, soak tests that
+  sleep), declared with `--weight lowcpu`, get two seats of their own so they do not hold the heavy
+  seat while the processor is idle. A job that turns out to be busy counts as a heavy job.
 - **Shortest job first, with aging.** The heavy queue runs the job with the shortest expected
   run time first (`--est`, else the median of past runs of the same kind). A job that has waited
   10 minutes goes ahead of younger ones, so nothing waits forever.
@@ -129,6 +132,7 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
 ```
 slot run --label "api tests" --est 240 -- pytest -q tests/api
 slot run --weight light --label "lint" -- ruff check .
+slot run --weight lowcpu --label "integration run" --est 1200 -- ./run-integration.sh
 slot run --class batch --label "full suite" --est 900 -- yarn test
 slot run --label "push feature/x" -- git push origin feature/x
 slot status            # live view in a terminal; one snapshot otherwise (--once forces it)
@@ -146,6 +150,7 @@ Rules of thumb (the SessionStart hook gives sessions the same list):
   `run_in_background` and wait for its completion notification, never a poll loop.
 - `--weight light` only for lint-class jobs and small unit tests with no containers. When
   unsure, heavy.
+- `--weight lowcpu` for long jobs that use little processor time (see [Lowcpu lane](#lowcpu-lane)).
 - `--class batch` for full suites and benchmarks, so pushes and targeted tests go first.
 - `--urgent` only for work that blocks a merge or a teammate. It never preempts a running job.
 - Exit 124 = `--max-wait` expired; 70 = slot internal error; 69 = the session that queued the
@@ -157,6 +162,50 @@ Rules of thumb (the SessionStart hook gives sessions the same list):
   group. slot never kills anything by name.
 
 `slot --help` documents every option, lane rule, environment variable and log field.
+
+## Lowcpu lane
+
+Some jobs take many minutes and use little processor time: they run in real time, wait on a device
+or sleep on I/O. In the heavy lane each one keeps every build and test run waiting while the
+processor sits idle. Declare such a job with `--weight lowcpu`:
+
+```
+slot run --weight lowcpu --label "device session" --est 1800 -- ./device-session.sh
+```
+
+- **Explicit only.** Nothing moves to this lane on its own. Without the flag a job is heavy, as before.
+- **Seats.** Two, first come first served (`--urgent` goes first), beside the heavy and light lanes.
+  A lowcpu job waits, without a seat, while free memory is short or the running heavy job is pushing
+  the machine into swap (the light lane's gate, with the same settings). It starts anyway once the
+  gate itself has kept it waiting for 10 minutes; time spent waiting for a seat does not count.
+- **What not to put there.** Builds, test suites, typechecks, and anything that starts containers
+  (their processor time is spent outside the job's processes, so the guard cannot see it).
+- **The processor guard.** slot measures the processor time of the job's process tree. When it
+  averages 150% (one and a half cores) or more over the last 60 seconds, the job is marked
+  `busy: label it heavy` in `slot status` and says so on stderr. Until it calms down or ends it
+  **counts as a heavy job**: with the default `heavy_max` of 1 no new heavy job starts, with 2 one can
+  still run beside it. **No new lowcpu job starts** either (`--urgent` included), so a heavy job waits
+  at most for the lowcpu jobs that already run, never for a chain of them. Nothing is stopped or
+  moved, and a heavy job already running keeps running. The log record
+  gets `cpu_busy: true` and `busy_s`. Change it with `SLOT_LOWCPU_BUSY_PCT` (percent of one core; 0 =
+  off), `SLOT_LOWCPU_WINDOW` and `SLOT_LOWCPU_SAMPLE` (seconds).
+- **Limits of the guard.** It does not see processes that detach from the job. On macOS it also
+  misses processes that start and end between two samples (every 5 seconds). Linux counts those
+  through their parent, but only when the parent waits for them: not when it ignores `SIGCHLD`, for
+  example.
+- **Nested jobs.** A `slot run` inside a lowcpu job runs at once, as in the other lanes. One that lost
+  `SLOT_HELD` (after `env -i`, for example) queues; the lowcpu job then gives its seat up
+  until that child is done, so the two never wait for each other, as in the light lane. The guard
+  does not measure the job in that time.
+- **Kill switch.** `echo 1 > ~/.claude/state/slot/lowcpu_max` leaves one seat; `echo 0 > ...` turns the
+  lane off, so new `--weight lowcpu` jobs queue in the heavy lane instead (jobs already queued or
+  running in the lane finish there, one at a time). `SLOT_LOWCPU_MAX` does the same for one process
+  and wins over the file.
+- **Older sessions.** Sessions still on a release before 0.4.0 keep working: their jobs use the heavy
+  and light lanes as before. Their `slot status` does not show this lane, and a heavy job queued by
+  an older `slot` does not wait for a busy lowcpu job. An older `slot` rejects `--weight lowcpu`
+  (exit 2, nothing runs), and one called from inside a lowcpu job does not recognise the job's seat,
+  so it queues instead of running at once. Restart old sessions after updating.
 
 ## Named locks
 
@@ -422,7 +471,8 @@ not supported.
 Everything lives in `~/.claude/state/slot/` (override with `SLOT_STATE_DIR`): the queues, seat
 locks, the named locks (`locks/`, events in `locks.jsonl`), the job log `log.jsonl`, metrics and the
 guard log. Kill switches: `echo 1 >
-~/.claude/state/slot/light_max` (one light seat) and `heavy_max` (one heavy seat, the default).
+~/.claude/state/slot/light_max` (one light seat), `heavy_max` (one heavy seat, the default) and
+`lowcpu_max` (see [Lowcpu lane](#lowcpu-lane); 0 turns the lane off).
 Details in `slot --help` under STATE LAYOUT.
 
 ## Running the tests

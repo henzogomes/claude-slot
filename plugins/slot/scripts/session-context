@@ -21,6 +21,8 @@ slot (machine-wide job queue) is installed. Rules for this session:
   run_in_background and wait for its completion notification. Never poll in a loop.
 - --weight light only for lint-class jobs and small unit tests with no containers (expected
   under ~2 min). When unsure, leave it heavy.
+- --weight lowcpu for long jobs that mostly wait (real-time runs, device sessions, soak tests
+  that sleep): they run beside the heavy job. Never for builds, test suites or containers.
 - --class batch for full suites and benchmarks, so pushes and targeted tests go first.
 - --urgent only for work that blocks a merge or a teammate.
 - Exit 124 = --max-wait expired, 70 = slot internal error. In both cases nothing ran: never
