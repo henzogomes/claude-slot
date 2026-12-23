@@ -63,7 +63,7 @@ SLOT_VERSION = 4   # ticket/protocol format version, not the plugin release (see
 # Bump by hand when a release changes what the hooks do through this file (the guard's lane choice, the
 # browser lock's lock logic): sessions run their hooks against the slot they loaded at start, and
 # `slot status` lists a session as on old hooks when its hook files or this number differ from the newest.
-HOOK_REV = 1
+HOOK_REV = 2
 
 
 def plugin_version():
@@ -456,7 +456,8 @@ RULES FILE
   browser_lock  the plugin's browser-lock hook: browser tools of MCP servers take a named lock
               for their session (see the README, "Browser lock"). false = off; an object sets
               any of "tools" (regular expressions searched in the tool name; default
-              ["^mcp__.+__browser_[A-Za-z0-9_]+$"]), "close" (the tools that release it; default
+              ["^mcp__(?!claude-in-chrome__).+__browser_[A-Za-z0-9_]+$"]: every server's browser_*
+              tools but the Claude in Chrome extension's), "close" (the tools that release it; default
               ["__browser_close$"]), "lock" (default "browser"), "max_wait" (seconds a call
               waits for the lock before it is denied, 0-600, default 600) and "max_hold" (the
               lease's max hold, 60-86400 s, default SLOT_LOCK_MAX_HOLD, else 7200; every browser
@@ -3622,7 +3623,10 @@ def append_log(st, rec):
 # The plugin's browser-lock hook (scripts/browser-lock): which MCP tools drive a browser, which one
 # closes it, the lock they take and how long a call waits for it. `"browser_lock": false` = off.
 # max_hold None = the lease default (SLOT_LOCK_MAX_HOLD, else 7200 s).
-BROWSER_LOCK_DEFAULT = {'enabled': True, 'tools': (r'^mcp__.+__browser_[A-Za-z0-9_]+$',),
+# The Claude in Chrome extension is left out: it works in tabs of the Chrome the user has open, so there
+# is no profile to clash over, and it has no close tool, so its first call would keep the lock for hours.
+BROWSER_LOCK_DEFAULT = {'enabled': True,
+                        'tools': (r'^mcp__(?!claude-in-chrome__).+__browser_[A-Za-z0-9_]+$',),
                         'close': (r'__browser_close$',), 'lock': 'browser', 'max_wait': 600.0,
                         'max_hold': None}
 BROWSER_LOCK_MAX_WAIT = 600.0          # the hook's own timeout (hooks.json) is 660 s

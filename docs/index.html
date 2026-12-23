@@ -409,7 +409,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
 <section class="slide cover" aria-label="Título" data-en-aria="Title">
   <div class="floor" aria-hidden="true"><i></i></div>
   <div>
-    <span class="vchip rise" id="vchip">slot v0.4.1</span>
+    <span class="vchip rise" id="vchip">slot v0.4.2</span>
     <h1 class="rise" data-en="Many agents, one laptop">Muitos agentes, um notebook</h1>
     <p class="lede rise" style="--i:1" data-en="&lt;b&gt;slot&lt;/b&gt; is a job queue for Claude Code: agents work in parallel, while tests, builds and pushes wait their turn."><b>slot</b> é uma fila de jobs para o Claude Code: os agentes trabalham em paralelo, e testes, builds e pushes esperam a vez.</p>
     <p class="src rise" style="--i:2">Henzo Gomes · <a class="srclink" href="https://github.com/henzogomes/claude-slot" target="_blank" rel="noopener">github.com/henzogomes/claude-slot</a></p>
@@ -502,7 +502,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
     <p class="rise" style="--i:1" data-en="A lane protects the machine. A &lt;b&gt;lock&lt;/b&gt; protects one thing, like the browser.">A lane protege a máquina. O <b>lock</b> protege uma coisa só, como o browser.</p>
     <ul class="pts">
       <li class="rise" style="--i:1" data-en="Sessions and agents share one browser profile. Two at once, and one of them breaks with &lt;code&gt;Browser is already in use&lt;/code&gt;.">Sessões e agentes dividem o mesmo perfil de browser. Dois ao mesmo tempo, e um deles quebra com <code>Browser is already in use</code>.</li>
-      <li class="rise" style="--i:2" data-en="Every &lt;code&gt;browser_*&lt;/code&gt; tool of an MCP server, such as Playwright’s, takes the &lt;code&gt;browser&lt;/code&gt; lock on its own. Whoever comes second waits its turn, up to 10 minutes, instead of failing.">Toda ferramenta <code>browser_*</code> de um servidor MCP, como o do Playwright, pega o lock <code>browser</code> sozinha. Quem chega depois espera a vez, até 10 minutos, em vez de falhar.</li>
+      <li class="rise" style="--i:2" data-en="The &lt;code&gt;browser_*&lt;/code&gt; tools of an MCP server, such as Playwright’s, take the &lt;code&gt;browser&lt;/code&gt; lock on their own. Whoever comes second waits its turn, up to 10 minutes, instead of failing.">As ferramentas <code>browser_*</code> de um servidor MCP, como o do Playwright, pegam o lock <code>browser</code> sozinhas. Quem chega depois espera a vez, até 10 minutos, em vez de falhar.</li>
       <li class="rise" style="--i:3" data-en="Each call renews the lease. Closing the browser releases it. If the session dies, the lock frees itself in about 30 seconds.">Cada chamada renova o lease. Fechar o browser libera. Se a sessão morre, o lock se solta em uns 30 segundos.</li>
       <li class="rise" style="--i:4" data-en="Any other shared thing gets its own lock: &lt;code&gt;slot run --lock &amp;lt;name&amp;gt; -- …&lt;/code&gt; or &lt;code&gt;slot lock acquire &amp;lt;name&amp;gt;&lt;/code&gt;.">Qualquer outra coisa compartilhada ganha seu lock: <code>slot run --lock &lt;nome&gt; -- …</code> ou <code>slot lock acquire &lt;nome&gt;</code>.</li>
     </ul>
@@ -579,7 +579,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
     <h2 class="rise" data-en="slot is open source">O slot é open source</h2>
     <div class="facts">
       <div class="rise" style="--i:1"><span class="big" data-en="1 file">1 arquivo</span><small data-en="Python, standard library only">Python, só a biblioteca padrão</small></div>
-      <div class="rise" style="--i:2"><span class="big" id="n307" data-count="417" data-after="ci">417</span><small data-en="tests, about 2 minutes">testes, uns 2 minutos</small></div>
+      <div class="rise" style="--i:2"><span class="big" id="n307" data-count="419" data-after="ci">419</span><small data-en="tests, about 2 minutes">testes, uns 2 minutos</small></div>
       <div class="rise" style="--i:3"><span class="big" data-en="2 systems">2 sistemas</span><small data-en="macOS and Linux">macOS e Linux</small></div>
       <div class="rise" style="--i:4"><span class="big">MIT</span><small>github.com/henzogomes/claude-slot</small></div>
     </div>
@@ -627,7 +627,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
 <script>
 // slot's current release: read live from the repo so the deck never shows a stale number;
 // offline or on any error it keeps the version this deck was last published with
-let SLOT_VER = '0.4.1';
+let SLOT_VER = '0.4.2';
 fetch('https://raw.githubusercontent.com/henzogomes/claude-slot/main/plugins/slot/.claude-plugin/plugin.json', {cache: 'no-store'})
   .then(r => r.ok ? r.json() : null)
   .then(j => {
@@ -1220,7 +1220,7 @@ function makeSim(el, inSlide) {   // inSlide: the still one on slide 5, without 
   let ciTimers = [];
   const runCI = () => {
     ciTimers.forEach(clearTimeout); ciTimers = [];
-    if (still) { ciItems.forEach(li => li.classList.add('ok')); n307.textContent = 417; return; }
+    if (still) { ciItems.forEach(li => li.classList.add('ok')); n307.textContent = 419; return; }
     ciItems.forEach(li => li.classList.remove('ok'));
     n307.textContent = 0;
     const at = [700, 1150, 1450, 1700, 2000, 2450, 3200];
