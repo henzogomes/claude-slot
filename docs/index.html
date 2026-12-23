@@ -496,6 +496,20 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
   <div class="rise kwin" style="--i:3"><div class="titlebar"><span class="lights"><i class="l r"></i><i class="l y"></i><i class="l g"></i></span><span class="wtitle">slot status</span></div><div class="tabbar"><span class="ktab">slot status</span><span class="kplus">+</span></div><div class="simbox"><pre class="simlive" id="simlive" role="img" aria-label="slot status num terminal, com jobs inventados: jobs rodando nas três lanes, as três queues e os jobs terminados com espera, tempo de execução, pico de memória e pico de CPU" data-en-aria="slot status in a terminal, with made-up jobs: jobs running in the three lanes, the three queues, and finished jobs with wait, run time, peak memory and peak CPU"></pre></div></div>
 </section>
 
+<section class="slide" aria-label="Locks" data-en-aria="Locks">
+  <div>
+    <h2 class="rise" data-en="One browser, many sessions">Um browser, muitas sessões</h2>
+    <p class="rise" style="--i:1" data-en="A lane protects the machine. A &lt;b&gt;lock&lt;/b&gt; protects one thing, like the browser.">A lane protege a máquina. O <b>lock</b> protege uma coisa só, como o browser.</p>
+    <ul class="pts">
+      <li class="rise" style="--i:1" data-en="Sessions and agents share one browser profile. Two at once, and one of them breaks with &lt;code&gt;Browser is already in use&lt;/code&gt;.">Sessões e agentes dividem o mesmo perfil de browser. Dois ao mesmo tempo, e um deles quebra com <code>Browser is already in use</code>.</li>
+      <li class="rise" style="--i:2" data-en="Every &lt;code&gt;browser_*&lt;/code&gt; tool of an MCP server, such as Playwright’s, takes the &lt;code&gt;browser&lt;/code&gt; lock on its own. Whoever comes second waits its turn, up to 10 minutes, instead of failing.">Toda ferramenta <code>browser_*</code> de um servidor MCP, como o do Playwright, pega o lock <code>browser</code> sozinha. Quem chega depois espera a vez, até 10 minutos, em vez de falhar.</li>
+      <li class="rise" style="--i:3" data-en="Each call renews the lease. Closing the browser releases it. If the session dies, the lock frees itself in about 30 seconds.">Cada chamada renova o lease. Fechar o browser libera. Se a sessão morre, o lock se solta em uns 30 segundos.</li>
+      <li class="rise" style="--i:4" data-en="Any other shared thing gets its own lock: &lt;code&gt;slot run --lock &amp;lt;name&amp;gt; -- …&lt;/code&gt; or &lt;code&gt;slot lock acquire &amp;lt;name&amp;gt;&lt;/code&gt;.">Qualquer outra coisa compartilhada ganha seu lock: <code>slot run --lock &lt;nome&gt; -- …</code> ou <code>slot lock acquire &lt;nome&gt;</code>.</li>
+    </ul>
+  </div>
+  <div class="rise kwin" style="--i:3"><div class="titlebar"><span class="lights"><i class="l r"></i><i class="l y"></i><i class="l g"></i></span><span class="wtitle">slot status</span></div><div class="tabbar"><span class="ktab">slot status</span><span class="kplus">+</span></div><pre class="lockterm" id="lockterm" aria-label="slot status: web-app holds the browser lock, api-tests waits, then takes it" data-en-aria="slot status: web-app holds the browser lock, api-tests waits, then takes it"></pre></div>
+</section>
+
 <section class="slide" aria-label="Regras do time" data-en-aria="Team rules">
   <div>
     <h2 class="rise" data-en="The team&#x27;s rules live in one file">As regras do time ficam num arquivo</h2>
@@ -558,19 +572,6 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
       <div class="rise" style="--i:5"><h3 data-en="The guard can block">O guard pode bloquear</h3><p data-en="With &lt;code&gt;SLOT_GUARD=deny&lt;/code&gt;, a heavy command outside the queue is blocked instead of only warned about.">Com <code>SLOT_GUARD=deny</code>, um comando heavy fora da fila é bloqueado em vez de só avisado.</p></div>
     </div>
   </div>
-</section>
-
-<section class="slide" aria-label="Locks" data-en-aria="Locks">
-  <div>
-    <h2 class="rise" data-en="One browser, many sessions">Um browser, muitas sessões</h2>
-    <ul class="pts">
-      <li class="rise" style="--i:1" data-en="Sessions and agents share one browser profile. Two at once, and one of them breaks with &lt;code&gt;Browser is already in use&lt;/code&gt;.">Sessões e agentes dividem o mesmo perfil de browser. Dois ao mesmo tempo, e um deles quebra com <code>Browser is already in use</code>.</li>
-      <li class="rise" style="--i:2" data-en="Every &lt;code&gt;browser_*&lt;/code&gt; tool of an MCP server, such as Playwright’s, takes the &lt;code&gt;browser&lt;/code&gt; lock on its own. Whoever comes second waits its turn, up to 10 minutes, instead of failing.">Toda ferramenta <code>browser_*</code> de um servidor MCP, como o do Playwright, pega o lock <code>browser</code> sozinha. Quem chega depois espera a vez, até 10 minutos, em vez de falhar.</li>
-      <li class="rise" style="--i:3" data-en="Each call renews the lease. Closing the browser releases it. If the session dies, the lock frees itself in about 30 seconds.">Cada chamada renova o lease. Fechar o browser libera. Se a sessão morre, o lock se solta em uns 30 segundos.</li>
-      <li class="rise" style="--i:4" data-en="Any other shared thing gets its own lock: &lt;code&gt;slot run --lock &amp;lt;name&amp;gt; -- …&lt;/code&gt; or &lt;code&gt;slot lock acquire &amp;lt;name&amp;gt;&lt;/code&gt;.">Qualquer outra coisa compartilhada ganha seu lock: <code>slot run --lock &lt;nome&gt; -- …</code> ou <code>slot lock acquire &lt;nome&gt;</code>.</li>
-    </ul>
-  </div>
-  <div class="rise kwin" style="--i:3"><div class="titlebar"><span class="lights"><i class="l r"></i><i class="l y"></i><i class="l g"></i></span><span class="wtitle">slot status</span></div><div class="tabbar"><span class="ktab">slot status</span><span class="kplus">+</span></div><pre class="lockterm" id="lockterm" aria-label="slot status: web-app holds the browser lock, api-tests waits, then takes it" data-en-aria="slot status: web-app holds the browser lock, api-tests waits, then takes it"></pre></div>
 </section>
 
 <section class="slide wide" aria-label="Open source" data-en-aria="Open source">
