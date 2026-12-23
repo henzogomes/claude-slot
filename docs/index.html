@@ -92,10 +92,10 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 @keyframes fill{to{transform:scaleX(1)}}
 @keyframes in{from{transform:translateY(30px);opacity:0}}
 /* 42 */
-.huge{font-family:"Sofia Sans Condensed",sans-serif;font-weight:800;font-size:clamp(110px,15vw,210px);line-height:.85;color:var(--red);letter-spacing:-.04em;font-variant-numeric:tabular-nums}
-.hugecap{font-weight:600;margin:6px 0 20px}
+.huge{font-family:"Sofia Sans Condensed",sans-serif;font-weight:800;font-size:clamp(96px,10.5vw,160px);line-height:.85;color:var(--red);letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.hugecap{font-weight:600;margin:4px 0 10px}
 /* every process is a blob with a face: angry while it waits, busy on a core, happy with slot */
-.wait{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(11,minmax(0,62px));justify-content:space-between;justify-items:center;gap:5px 16px;padding:46px 8px 14px;align-content:end}
+.wait{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(11,minmax(0,62px));justify-content:space-between;justify-items:center;gap:5px 16px;padding:46px 8px 12px;align-content:end}
 .wait i{color:var(--ink);width:min(100%,46px)}
 .wait i:first-of-type{grid-column:2}
 .wait i:nth-of-type(10){grid-column:1}
@@ -119,9 +119,9 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 .say::after{content:"";position:absolute;left:calc(var(--x) - 6px);bottom:-7px;width:11px;height:11px;background:#fff;border:solid #141413;border-width:0 2px 2px 0;transform:skewX(18deg) rotate(45deg)}
 @keyframes pop42{from{opacity:0;transform:scale(.4)}}
 #cpu.calm .say{display:none}
-.mini{display:inline-block;width:1.35em;vertical-align:-.3em;margin-right:.15em}.mini.w{color:var(--ink)}.mini.g{color:var(--cool)}
+.mini{display:inline-block;width:1.35em;vertical-align:-.3em;margin-right:.15em}.mini.w{color:var(--ink)}.mini.g{color:var(--cool)}.jbox{display:inline-block;width:1.5em;height:.85em;border:2px solid var(--ink);border-radius:3px;vertical-align:-.08em;margin-right:.3em}#cpu.calm .jbox{border-color:var(--cool);background:var(--cooltint)}
 @media(max-width:640px){.wait{gap:4px;padding-left:0;padding-right:0}.wait i{width:100%}.say{font-size:18px}}
-.wait i{opacity:0;transform:scale(.2);transition:opacity .3s,transform .3s;transition-delay:calc(900ms + var(--i)*45ms)}
+.wait i{opacity:0;transform:translateY(-44px) scale(.2);transition:opacity .3s,transform .3s;transition-delay:calc(900ms + var(--i)*45ms)}
 .go .wait i{opacity:1;transform:none}
 .cores{display:grid;grid-template-columns:repeat(11,minmax(0,62px));justify-content:space-between;gap:16px;padding:8px}
 .core{position:relative;aspect-ratio:1;border:2px solid currentColor;border-radius:5px;display:grid;place-items:center;background:var(--tint);color:var(--ink)}
@@ -131,32 +131,66 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 .core i{width:80%;color:var(--red);transform:translateY(-70px);opacity:0;transition:transform .5s cubic-bezier(.3,1.5,.6,1),opacity .2s;transition-delay:calc(var(--i)*60ms)}
 .go .core i{transform:none;opacity:1}
 .go .core{animation:busy 1.2s ease-in-out 1.4s infinite alternate}
-.vs{cursor:pointer;position:relative;z-index:3;touch-action:manipulation;display:inline-flex;border:1px solid var(--line);border-radius:22px;padding:3px;margin-bottom:18px;background:var(--bg)}
+.vs{cursor:pointer;position:relative;z-index:3;touch-action:manipulation;display:inline-flex;border:1px solid var(--line);border-radius:22px;padding:3px;margin-bottom:14px;background:var(--bg)}
 .vs button{font:600 15px "Instrument Sans",sans-serif;min-height:38px;padding:0 18px;border:0;border-radius:19px;background:transparent;color:var(--mute);cursor:pointer;transition:background .25s,color .25s}
 .vs button[aria-pressed=true]{background:var(--red);color:var(--on)}
 .vs button:focus-visible{outline:2px solid var(--red);outline-offset:2px}
-.pile{display:grid}
-.pile>*{grid-area:1/1}
 .go:not(.calm) .wait i{animation:jit .34s steps(2) infinite alternate;animation-delay:calc(var(--i)*-41ms)}
 .go:not(.calm) .core i{animation:jit .22s steps(2) infinite alternate;animation-delay:calc(var(--i)*-53ms)}
 .go:not(.calm) .core{animation-duration:.45s}
 @keyframes jit{to{translate:1.5px -1.5px}}
-#cpu.calm .wait i{opacity:0;transform:translateY(-24px) scale(.3);transition-delay:calc(var(--i)*14ms)}
-.sq{display:flex;flex-wrap:wrap;gap:8px;align-content:flex-end;padding-bottom:10px}
-.sq span{border:2px solid var(--ink);border-radius:6px;padding:4px 10px;font-size:14px;font-weight:600;opacity:0;transform:translateX(-24px);transition:opacity .4s,transform .4s;transition-delay:calc(500ms + var(--i)*150ms)}
+/* "Com slot": the crowd leaves, and what stays is an empty dashed spot for each one, a "no heavy jobs fighting" sign and three tumbleweeds */
+.wait i{position:relative}
+.wait i::after{content:"";position:absolute;inset:12% 10% 8%;border:1.5px dashed color-mix(in srgb,var(--mute) 50%,transparent);border-radius:48% 48% 40% 40%;opacity:0}
+#cpu.calm .wait i{opacity:1;transform:none;transition-delay:0s}
+#cpu.calm .wait i .blob{opacity:0;transform:translateY(-24px) scale(.3);transition:opacity .3s,transform .3s;transition-delay:calc(var(--i)*14ms)}
+#cpu.calm .wait i::after{opacity:1;transition:opacity .4s;transition-delay:calc(300ms + var(--i)*14ms)}
+.gone{position:absolute;left:50%;top:calc(50% + 16px);transform:translate(-50%,-50%);z-index:2;display:none;align-items:center;gap:12px;padding:8px 20px;border:2px solid var(--cool);border-radius:12px;background:var(--bg);color:var(--cool);white-space:nowrap;font-weight:600;font-size:16px}
+#cpu.calm .gone{display:flex;animation:gone42 .4s .75s ease-out both}
+@keyframes gone42{from{opacity:0;transform:translate(-50%,-50%) scale(.7)}to{opacity:1;transform:translate(-50%,-50%)}}
+/* three tumbleweeds: .tw moves across, .jp bounces, .sp rolls; shadow and dust stay on the ground. Each one keeps a constant speed; they pass once per click, and the script draws the three speeds each time (--T cross, --R turn, --J bounce, --D start) */
+.weed{--w1:#6f4e22;--w2:#a07a45;--w3:#c9a56b;--sh:rgba(20,20,19,.17);--k:1;position:absolute;inset:0;overflow:hidden;overflow:clip;z-index:1;display:none;pointer-events:none}   /* clipped: a turning square is taller than its box, and must not change the size of the slide */
+:root[data-mode=dark] .weed{--w1:#8a6433;--w2:#c39a5e;--w3:#e7c892;--sh:rgba(0,0,0,.5)}
+#cpu.calm .weed:not(.over){display:block}
+.tw{--s:calc(var(--z)*var(--k));position:absolute;left:0;right:var(--s);bottom:7px;height:0;opacity:0}
+.tw .jp{position:absolute;left:0;bottom:0;width:var(--s);height:var(--s);transform-origin:50% 100%}
+.tw .sp,.tw svg{display:block;width:100%;height:100%;overflow:visible}
+.tw path{fill:none;stroke-linecap:round}
+.tw .sh{position:absolute;left:calc(var(--s)*.1);bottom:-4px;width:calc(var(--s)*.8);height:6px;border-radius:50%;background:var(--sh)}
+.tw .du{position:absolute;left:0;bottom:-2px;width:9px;height:7px;border-radius:50%;background:var(--w3);opacity:0}
+.tw.t1{--z:54px;--h:22px}
+.tw.t2{--z:34px;--h:14px}
+.tw.t3{--z:25px;--h:10px}
+.slide.on #cpu.calm .tw{animation:cross42 var(--T) var(--D) linear both}
+.slide.on #cpu.calm .jp{animation:jump42 var(--J) var(--D) infinite}
+.slide.on #cpu.calm .sp{animation:roll42 var(--R) var(--D) linear infinite}
+.slide.on #cpu.calm .sh{animation:shade42 var(--J) var(--D) infinite}
+.slide.on #cpu.calm .du{animation:dust42 var(--J) var(--D) infinite}
+@keyframes cross42{0%{transform:none;opacity:0}4%,96%{opacity:1}100%{transform:translateX(100%);opacity:0}}
+@keyframes jump42{0%,100%{transform:translateY(0) scale(1.08,.9);animation-timing-function:cubic-bezier(.2,.7,.5,1)}50%{transform:translateY(calc(var(--h)*-1));animation-timing-function:cubic-bezier(.6,0,.9,.5)}92%{transform:translateY(calc(var(--h)*-.2)) scale(.98,1.03)}}
+@keyframes roll42{to{transform:rotate(360deg)}}
+@keyframes shade42{0%,100%{transform:none;opacity:1}50%{transform:scaleX(.55);opacity:.45}}
+@keyframes dust42{0%{transform:scale(.5);opacity:.8}35%,100%{transform:translate(-22px,-6px) scale(1.4);opacity:0}}
+@media(max-width:640px){.weed{--k:.68}.tw.t1{--z:42px;--h:7px}.tw.t2{--h:7px}.tw.t3{--h:6px}}
+@media(prefers-reduced-motion:reduce){.tw{opacity:1}.tw.t1{left:16%}.tw.t2{left:7%}.tw.t3{left:1%}}
+.sq{display:flex;align-items:flex-end;gap:10px;height:82px;overflow:hidden}
+/* jobs are boxes, processes are blobs. "Sem slot": four boxes running. "Com slot": one in the seat, the others in line */
+.sq .zone{display:grid;gap:4px;min-width:0}
+.sq .zone>b{font-size:13px;font-weight:600;color:var(--mute);white-space:nowrap}
+.sq .run-z>b{color:var(--cool)}
+.sq .all-z>b{color:var(--ink)}
+.sq .rs{border:2px dashed var(--cool);border-radius:9px;padding:4px;min-width:9.9em;height:60px;box-sizing:border-box;display:flex;align-items:stretch}
+.sq .qs{display:flex;gap:6px;height:60px;align-items:center}
+.sq span{flex:none;border:2px solid var(--ink);border-radius:6px;padding:3px 7px;font-size:13px;font-weight:600;white-space:nowrap}
 .sq span small{display:block;font-weight:400;color:var(--mute);font-size:12px}
-#cpu.calm .sq span{opacity:1;transform:none}
-.sq.walk{display:flex;flex-wrap:nowrap;align-items:flex-end;gap:10px;overflow:hidden}
-.sq.walk .zone{display:grid;gap:6px;min-width:0}
-.sq.walk .zone>b{font-size:12px;font-weight:600;color:var(--mute)}
-.sq.walk .run-z>b{color:var(--red)}
-.sq.walk .rs{border:2px dashed var(--red);border-radius:9px;padding:5px;min-width:11.5em;min-height:58px;display:flex}
-.sq.walk .qs{display:flex;gap:6px;min-height:58px;align-items:center}
-.sq.walk span{opacity:1;transform:none;transition:none;white-space:nowrap;padding:4px 9px;font-size:13px}
-.sq.walk span.run{border-color:var(--red);background:var(--tint)}
-.sq.walk span.run small{color:var(--red);font-weight:600}
-.sq.walk span.done{border-color:var(--line);color:var(--mute);background:transparent}
-.sq.walk .arrow{align-self:center;color:var(--mute);font-weight:700;font-style:normal;font-size:20px;margin-top:22px}
+.sq span.many small{color:var(--ink);font-weight:600}
+.sq span.run{border-color:var(--cool);background:var(--cooltint)}
+.sq span.run small{color:var(--cool);font-weight:600}
+.sq span.done{border-color:var(--line);color:var(--mute);background:transparent}
+.sq .arrow{height:60px;display:flex;align-items:center;color:var(--mute);font-weight:700;font-style:normal;font-size:20px}
+/* narrow: fewer jobs of the line, and how many more are behind them */
+@media (min-width:641px) and (max-width:1200px){.sq .wait-z .qs span:nth-child(n+3){display:none}.sq .wait-z .qs::after{content:"+1";color:var(--mute);font-weight:600;font-size:14px}}
+@media (max-width:640px){.sq{height:126px;gap:6px}.sq .run-z,.sq .arrow{flex:none}.sq .rs{min-width:9.6em}.sq .wait-z>b{white-space:normal}.sq .all-z .qs{height:auto;flex-wrap:wrap}.sq .wait-z .qs span:nth-child(n+2){display:none}.sq .wait-z .qs::after{content:"+2";color:var(--mute);font-weight:600;font-size:14px}}
 #cpu.drain .core i{opacity:0;transform:scale(.2);transition:opacity .25s,transform .25s;transition-delay:0s}
 #cpu.calm .core{background:var(--cooltint);color:var(--cool);transition:color .4s;animation:work 1.8s ease-in-out infinite;animation-delay:calc(var(--i)*110ms)}
 #cpu.calm .core i{color:var(--cool)}
@@ -165,7 +199,7 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 @keyframes work{0%,100%{background:var(--cooltint)}50%{background:var(--coolbusy)}}
 @keyframes workdot{0%,100%{scale:1}50%{scale:1.14}}
 @media(prefers-reduced-motion:reduce){#cpu.calm .core,#cpu.calm .core i{animation:none}}
-.legend{display:flex;justify-content:space-between;gap:12px;font-size:14px;color:var(--mute);margin-top:8px}
+.legend{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;font-size:14px;color:var(--mute);margin-top:8px}
 @keyframes busy{to{background:var(--busy)}}
 .reset *{transition:none!important}
 .note{border-left:3px solid var(--red);padding-left:14px;font-size:16px}
@@ -402,7 +436,8 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
     <div id="cpu">
     <div class="huge" id="n42">42</div>
     <div class="hugecap" id="cap42">processos querendo CPU ao mesmo tempo</div>
-    <div class="pile"><div class="wait" id="wait"></div><div class="sq" id="sq"><span style="--i:0">api integration tests<small>queued</small></span><span style="--i:1">web test suite<small>queued</small></span><span style="--i:2">docs build<small>queued</small></span></div></div>
+    <div class="sq" id="sq"></div>
+    <div class="wait" id="wait"></div>
     <div class="cores" id="cores"></div>
     <div class="legend"><span id="lg1">31 esperando</span><span id="lg2">11 núcleos, 11 rodando</span></div>
     </div>
@@ -967,10 +1002,50 @@ function makeSim(el) {
   const face = (mood, i) => FACES[mood] ? `<svg class="blob" viewBox="0 0 40 40" aria-hidden="true"><path class="b" d="${SHAPES[FACES[mood][0]]}"/>${FACES[mood][1]}</svg>` : angry(i);
   const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
   const MIDDLE = [4, 14, 25];                                      // the middle column: always angry, so every other face stands clearly on one side
+  // A dry bush: thin curved branches around an uneven ball, with twigs sticking out. The same seed always draws the same bush.
+  const bush = (seed, branches, twigs, w) => {
+    const r = () => ((seed = Math.imul(seed ^ seed >>> 15, 2246822519) + 0x9e3779b9 | 0) >>> 0) / 4294967296;
+    const at = (a, d) => `${(50 + Math.cos(a) * d).toFixed(1)} ${(50 + Math.sin(a) * d).toFixed(1)}`;
+    const line = (c, width, d) => `<path d="${d}" style="stroke:var(--w${c});stroke-width:${width.toFixed(2)}"/>`;
+    let o = '<circle cx="50" cy="50" r="33" style="fill:var(--w1);opacity:.32"/>';
+    for (let i = 0; i < branches * 1.5; i++) {
+      const rim = r() < .6, a = r() * 6.283, len = rim ? 1.2 + r() * 2.2 : 1.8 + r() * 2.4, d0 = rim ? 27 + r() * 16 : 4 + r() * 26, d1 = rim ? 25 + r() * 18 : 14 + r() * 28;
+      o += line([1, 2, 2, 3][Math.floor(r() * 4)], w * (1.1 + r() * 1.5), `M${at(a, d0)}C${at(a + len * .35, d0 * 1.12)} ${at(a + len * .7, d1 * 1.08)} ${at(a + len, d1)}`);
+    }
+    for (let i = 0; i < twigs; i++) {
+      const a = i / twigs * 6.283 + r() * .3, d = 39 + r() * 4, e = d + 5 + r() * 6, b = a + (r() - .3) * .35;
+      o += line(i % 3 ? 2 : 1, w * 1.2, `M${at(a - .16, d - 6)}Q${at(a, d)} ${at(b, e)}M${at(a + .01, d + 1)}L${at(b + .17, e - 2)}`);
+    }
+    return `<svg viewBox="0 0 100 100">${o}</svg>`;
+  };
+  // One pass per click on "With slot": three constant speeds, clearly apart, dealt at random (1 = crosses in 8 s). Then the area stays still.
+  let rollAgain = () => {};
+  const rollWeeds = () => {
+    const box = document.getElementById('wait'), weed = box.querySelector('.weed'), tws = [...weed.querySelectorAll('.tw')];
+    let left = 0;
+    const pass = () => {
+      left = tws.length;
+      const speed = shuffle([.75, 1, 1.25]).map(v => v + Math.random() * .14 - .07);
+      tws.forEach((el, k) => {
+        const css = getComputedStyle(el), size = parseFloat(css.getPropertyValue('--z')) * parseFloat(css.getPropertyValue('--k')), T = 8 / speed[k];
+        el.dataset.speed = speed[k].toFixed(2);
+        el.style.setProperty('--T', T.toFixed(2) + 's');
+        el.style.setProperty('--R', (T * Math.PI * size / Math.max(200, box.offsetWidth - size)).toFixed(2) + 's');   // it rolls as far as it moves
+        el.style.setProperty('--J', ([1.5, .95, .75][k] / speed[k]).toFixed(2) + 's');
+        el.style.setProperty('--D', (1.5 + k * .9).toFixed(1) + 's');
+      });
+      weed.classList.remove('over');
+    };
+    tws.forEach(el => el.addEventListener('animationend', e => { if (e.target === el && !--left) weed.classList.add('over'); }));   // all gone: nothing keeps running
+    rollAgain = () => { if (weed.classList.contains('over')) pass(); };
+    pass();
+  };
   const fillWait = () => {
     const line = shuffle(Object.entries(CROWD).flatMap(([m, n]) => Array(n).fill(m)));
     MIDDLE.forEach(k => { if (line[k] !== 'angry') { const j = line.findIndex((m, x) => m === 'angry' && !MIDDLE.includes(x)); [line[k], line[j]] = [line[j], line[k]]; } });
-    document.getElementById('wait').innerHTML = line.map((m, i) => `<i data-mood="${m}" style="--i:${i}">${face(m, i)}</i>`).join('');
+    document.getElementById('wait').innerHTML = line.map((m, i) => `<i data-mood="${m}" style="--i:${i}">${face(m, i)}</i>`).join('') +
+      '<div class="gone"><span></span></div><div class="weed" aria-hidden="true">' + [[11, 46, 17, 1], [5, 30, 13, 1.3], [8, 26, 11, 1.5]].map((b, k) => `<div class="tw t${k + 1}"><div class="sh"></div><div class="du"></div><div class="jp"><div class="sp">${bush(...b)}</div></div></div>`).join('') + '</div>';
+    rollWeeds();
   };
   fillWait();
   document.getElementById('cores').innerHTML = Array.from({length: 11}, (_, i) => `<div class="core" style="--i:${i}"><i style="--i:${i}">${worker(i)}</i></div>`).join('');
@@ -1050,22 +1125,24 @@ function makeSim(el) {
     sayTimer = setTimeout(next, 2300);
   };
   // "Sem slot": 42 processes on 11 cores; "Com slot": one heavy job, the rest wait in the queue
+  const KEY = blob => '<i class="jbox"></i>' + T('= job · ', '= job · ') + blob + T('= processo · 1 job = muitos processos', '= process · 1 job = many processes');
   const vsText = on => {
     cap42.innerHTML = on ? T('como o <code>slot status</code> mostra: <b>heavy 1/1 busy</b>, um job heavy por vez', 'as <code>slot status</code> shows it: <b>heavy 1/1 busy</b>, one heavy job at a time') : T('processos querendo CPU ao mesmo tempo', 'processes wanting the CPU at the same time');
-    lg1.innerHTML = on ? mini(worker(0), 'g') + T('= um processo do job que roda · os outros esperam no slot', '= one process of the running job · the others wait in slot') : mini(angry(0), 'w') + T('= um processo · 31 esperando', '= one process · 31 waiting');
+    lg1.innerHTML = on ? KEY(mini(worker(0), 'g')) : KEY(mini(angry(0), 'w'));
     waitBox.querySelectorAll('.say').forEach(b => { b.textContent = sayText(b.dataset.n); placeSay(b); });
-    if (on && sq.classList.contains('walk')) relabel();
-    lg2.textContent = on ? T('11 núcleos, todos para um job', '11 cores, all for one job') : T('11 núcleos, 11 rodando', '11 cores, 11 running');
+    waitBox.querySelector('.gone span').textContent = T('Nenhum job heavy disputando a CPU', 'No heavy jobs fighting for the CPU');
+    relabel();
+    lg2.textContent = on ? T('11 núcleos, todos para 1 job', '11 cores, all for 1 job') : T('11 núcleos: 11 rodando, 31 esperando', '11 cores: 11 running, 31 waiting');
   };
   // "Com slot": the queue walks right to left. The job on the CPU finishes and leaves to the left,
   // the head of the queue slides into its place, the rest shift left, a new job comes in from the right.
-  const sq = document.getElementById('sq'), sqStart = sq.innerHTML;
+  const sq = document.getElementById('sq');
   const JOBS = ['api integration tests', 'web test suite', 'docs build', 'web typecheck', 'push feature/search', 'mobile unit tests', 'api unit tests', 'release build'];
-  let walkTimer = null, walkN = 0, walkDone = 0;
-  const lbl = k => k === 'run' ? T('rodando', 'running') : k === 'done' ? '✓ ' + T('terminou', 'done') : T('na fila', 'queued');
+  let walkTimer = null, walkN = 0, walkDone = 0, walking = false;   // walking: a job is on its way out
+  const lbl = k => k === 'run' || k === 'many' ? T('rodando', 'running') : k === 'done' ? '✓ ' + T('terminou', 'done') : T('na fila', 'queued');
   const chipEl = (name, kind) => { const e = document.createElement('span'); e.className = kind; e.innerHTML = `${name}<small>${lbl(kind)}</small>`; return e; };
   const relabel = () => {
-    sq.querySelectorAll('.zone>b').forEach(b => { b.textContent = b.parentElement.classList.contains('run-z') ? T('na CPU', 'on the CPU') : T('esperando no slot', 'waiting in slot'); });
+    sq.querySelectorAll('.zone>b').forEach(b => { const z = b.parentElement.classList; b.textContent = z.contains('all-z') ? T('4 jobs ao mesmo tempo → 42 processos', '4 jobs at the same time → 42 processes') : z.contains('run-z') ? T('na CPU', 'on the CPU') : T('na fila do slot, ainda não começaram', 'in slot’s line, not started yet'); });
     sq.querySelectorAll('span').forEach(sp => { sp.querySelector('small').textContent = lbl(sp.className); });
   };
   // on a big screen the slides are zoomed (--z), so distances measured on screen are divided by it
@@ -1074,14 +1151,18 @@ function makeSim(el) {
     mutate();
     els().forEach(e => {
       const a = before.get(e), b = e.getBoundingClientRect();
-      if (a) e.animate([{transform: `translate(${(a.left - b.left) / Z()}px,${(a.top - b.top) / Z()}px)`}, {transform: 'none'}], {duration: 650, easing: 'cubic-bezier(.3,.8,.3,1)'});
+      if (a && a.width) e.animate([{transform: `translate(${(a.left - b.left) / Z()}px,${(a.top - b.top) / Z()}px)`}, {transform: 'none'}], {duration: 650, easing: 'cubic-bezier(.3,.8,.3,1)'});
       else e.animate([{transform: 'translateX(80px)', opacity: 0}, {transform: 'none', opacity: 1}], {duration: 650, easing: 'ease-out'});
     });
   };
+  const allJobs = () => {                                          // "Sem slot": the four jobs run together
+    sq.innerHTML = '<div class="zone all-z"><b></b><div class="qs"></div></div>';
+    JOBS.slice(0, 4).forEach(j => sq.querySelector('.qs').append(chipEl(j, 'many')));
+    relabel();
+  };
   const walkStart = () => {
-    clearInterval(walkTimer); walkN = 4; walkDone = 0;
-    sq.classList.add('walk');
-    sq.innerHTML = '<div class="zone run-z"><b></b><div class="rs"></div></div><i class="arrow" aria-hidden="true">←</i><div class="zone"><b></b><div class="qs"></div></div>';
+    clearInterval(walkTimer); walkN = 4; walkDone = 0; walking = false;
+    sq.innerHTML = '<div class="zone run-z"><b></b><div class="rs"></div></div><i class="arrow" aria-hidden="true">←</i><div class="zone wait-z"><b></b><div class="qs"></div></div>';
     const rs = sq.querySelector('.rs'), qs = sq.querySelector('.qs');
     rs.append(chipEl(JOBS[0], 'run'));
     JOBS.slice(1, 4).forEach(j => qs.append(chipEl(j, 'queued')));
@@ -1089,13 +1170,19 @@ function makeSim(el) {
     if (still) return;
     walkTimer = setInterval(() => {
       if (!cpu.closest('.slide').classList.contains('on')) { walkStop(); return; }
+      // in a hidden tab the browser holds the animations but not this timer: without the check, the exits pile up
+      // and all of them end at once when the tab comes back, each one putting another job on the CPU
+      if (document.hidden || walking) return;
       const run = rs.querySelector('span');
       if (!run) return;
+      walking = true;
       run.className = 'done'; run.querySelector('small').textContent = lbl('done');
       cpu.classList.add('drain');                                  // its processes leave the cores
       setTimeout(() => {
         const out = run.animate([{transform: 'none', opacity: 1}, {transform: 'translateX(-90px)', opacity: 0}], {duration: 450, easing: 'ease-in'});
         out.onfinish = () => {
+          if (!run.isConnected) return;                            // switched back to "Sem slot" meanwhile
+          walking = false;
           run.remove(); walkDone++;
           flip(() => [...sq.querySelectorAll('span')], () => {
             const head = qs.querySelector('span');
@@ -1107,7 +1194,7 @@ function makeSim(el) {
       }, 650);
     }, 3200);
   };
-  const walkStop = () => { clearInterval(walkTimer); walkTimer = null; cpu.classList.remove('drain'); sq.classList.remove('walk'); sq.innerHTML = sqStart; };
+  const walkStop = () => { clearInterval(walkTimer); walkTimer = null; cpu.classList.remove('drain'); allJobs(); };
   const setVs = on => {
     if (!on) walkStop();
     vsOff.setAttribute('aria-pressed', !on); vsOn.setAttribute('aria-pressed', on);
@@ -1118,7 +1205,7 @@ function makeSim(el) {
       n42._run = (n42._run || 0) + 1;
       n42.textContent = '1/1';
       if (!still) n42.animate([{opacity: 0, transform: 'translateY(16px)'}, {opacity: 1, transform: 'none'}], {duration: 450, easing: 'ease-out'});
-      walkStart();
+      walkStart(); rollAgain();
       return;
     }
     play42(); complain();
@@ -1131,7 +1218,7 @@ function makeSim(el) {
     if (e.button !== 0) return;
     const r = vsPill.getBoundingClientRect();
     const on = e.clientX > r.left + r.width / 2;
-    if ((vsOn.getAttribute('aria-pressed') === 'true') !== on) setVs(on);
+    if ((vsOn.getAttribute('aria-pressed') === 'true') !== on) setVs(on); else if (on) rollAgain();
   });
   vsOff.addEventListener('click', e => { if (e.detail === 0) setVs(false); });
   vsOn.addEventListener('click', e => { if (e.detail === 0) setVs(true); });
