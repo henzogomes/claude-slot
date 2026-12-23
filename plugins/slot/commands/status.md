@@ -1,5 +1,5 @@
 ---
-description: Show the slot queue (running jobs, both queues, recent jobs)
+description: Show the slot queue (running jobs, the queue of each lane, recent jobs)
 ---
 Run this with the Bash tool and show the output to the user as-is, in a code block:
 

@@ -35,6 +35,12 @@ CHURN = ('import os, subprocess, sys, time\n'
          '    subprocess.call([sys.executable, "-S", "-c",\n'
          '                     "import time\\nt = time.process_time()\\n'
          'while time.process_time() - t < 0.1: pass"])\n')
+# Uses one core until the file `<flag>.calm` appears, then only waits for its flag file.
+BUSY_THEN_CALM = ('import os, sys, time\n'
+                  't = time.time()\n'
+                  'while not os.path.exists(sys.argv[1] + ".calm") and time.time() - t < 60:\n'
+                  '    for i in range(100000): pass\n'
+                  'while not os.path.exists(sys.argv[1]): time.sleep(0.1)\n')
 
 
 class LowCpu(base.SlotTestCase):
@@ -145,6 +151,103 @@ class TestLane(LowCpu):
         self.write_state('lowcpu_max', '0\n')
         self.assertIn('lowcpu off', self.status().splitlines()[0])
 
+    def test_08b_a_lane_that_is_off_but_still_drains_says_so(self):
+        a = self.low('W')
+        self.wait_event('S', 'W')
+        self.write_state('lowcpu_max', '0\n')
+        self.assertIn('lowcpu off, 1 finishing', self.status().splitlines()[0])
+        self.release('W')
+        self.finish_all(a)
+
+    def test_09_lane_off_never_means_the_light_lane(self):
+        self.write_state('lowcpu_max', '0\n')
+        tool = os.path.join(self.tmp, 'yarn')                # `yarn install` is a built-in light kind
+        with open(tool, 'w') as f:
+            f.write('#!/bin/sh\nexit 0\n')
+        os.chmod(tool, 0o755)
+        env = self.env(SLOT_AUTO_LIGHT='1')
+        for label, weight in (('declared', ['--weight', 'lowcpu']), ('plain', [])):
+            p = self.slot('run', '--label', label, *(weight + ['--', tool, 'install']), env=env)
+            self.assertEqual(self.finish(p)[0], 0)
+        r = self.log()
+        self.assertEqual(r['plain']['lane'], 'light')        # the automatic lane is on and knows it
+        self.assertEqual(r['declared']['lane'], 'heavy')
+        self.assertIn('lowcpu lane off', r['declared']['weight_src'])
+
+    def test_15_time_spent_waiting_for_a_seat_does_not_use_up_the_gate_limit(self):
+        self.write_state('lowcpu_max', '1\n')
+        mem = os.path.join(self.tmp, 'mem')
+        with open(mem, 'w') as f:
+            f.write('90')
+        env = self.env(SLOT_FAKE_MEM_FREE_PCT=mem, SLOT_LOAD_MAX_SECONDS='4', SLOT_LIGHT_GATE_POLL='0.2')
+        a = self.low('W1', env=env)
+        self.wait_event('S', 'W1')
+        b = self.low('W2', env=env)
+        self.waits('W2')
+        with open(mem, 'w') as f:
+            f.write('2')
+        time.sleep(4.5)                                      # W2 has now been queued past the limit
+        t0 = time.time()
+        self.release('W1')
+        self.wait_event('S', 'W2', timeout=20)               # the limit still ends the wait
+        self.assertGreater(time.time() - t0, 3)
+        err = self.err_text(self.err_path('W2'))
+        self.assertIn('lowcpu lane gated: memory free 2% < 15%', err)
+        self.assertRegex(err, r'LOADED: lowcpu lane gate still closed .* after [4-6]s')
+        self.release('W2')
+        self.finish_all(a, b)
+        self.assertGreater(self.log()['W2']['gate_wait_s'], 3)
+
+    def test_16_no_idle_mark_on_a_job_that_waits(self):
+        env = self.env(SLOT_METER='1', SLOT_METER_SECONDS='0.3', SLOT_IDLE_SECONDS='1')
+        a = self.low('W', env=env)
+        h = self.run_flag('H', env=env)
+        self.wait_event('S', 'W')
+        self.wait_event('S', 'H')
+        end = time.time() + 20                               # the heavy job shows the mark is due
+        while 'idle?' not in self.status(env=env) and time.time() < end:
+            time.sleep(0.3)
+        time.sleep(1)
+        rows = dict((line.split()[0], line) for line in self.status(env=env).splitlines()
+                    if line.startswith(('  heavy ', '  lowcpu ')))
+        self.assertIn('idle?', rows['heavy'])
+        self.assertNotIn('idle?', rows['lowcpu'])
+        self.release('W')
+        self.release('H')
+        self.finish_all(a, h)
+
+    def lost_env_parent(self, weight, code='true', env=None):
+        """A lowcpu job 'P' whose child runs `slot run` without SLOT_HELD (as after `env -i`)."""
+        script = ('env -u SLOT_HELD "$0" run --weight %s --max-wait 20 --label N -- sh -c '
+                  '"while [ ! -e $1 ]; do sleep 0.1; done"; rc=$?; %s; exit $rc' % (weight, code))
+        return self.slot('run', '--weight', 'lowcpu', '--label', 'P', '--', 'sh', '-c', script, SLOT,
+                         self.flag('N'), env=env)
+
+    def test_17_a_nested_job_that_lost_slot_held_does_not_wait_for_its_parent(self):
+        self.write_state('lowcpu_max', '1\n')
+        p = self.lost_env_parent('lowcpu')
+        data = self.wait_status(lambda d: [x['label'] for x in d['lanes']['lowcpu']['holders']] == ['N'])
+        lc = self.lc(data)
+        self.assertEqual([(x['label'], x['parked_by']) for x in lc['parked']], [('P', ['N'])])
+        self.assertEqual(data['lanes']['light']['parked'], [])
+        self.assertIn("'P' released its lowcpu seat", self.status())
+        self.release('N')
+        rc, _, err = self.finish(p, timeout=30)
+        self.assertEqual(rc, 0, err)
+        r = self.log()
+        self.assertEqual((r['N']['lowcpu_parent'], r['N']['light_parent']), ('P', None))
+        self.assertTrue(r['P']['seat_released'])
+
+    def test_18_the_parent_takes_its_seat_back(self):
+        self.write_state('lowcpu_max', '1\n')
+        p = self.lost_env_parent('lowcpu', code='while [ ! -e "$1.end" ]; do sleep 0.1; done')
+        self.wait_status(lambda d: d['lanes']['lowcpu']['parked'])
+        self.release('N')
+        data = self.wait_status(lambda d: [x['label'] for x in d['lanes']['lowcpu']['holders']] == ['P'])
+        self.assertEqual(self.lc(data)['parked'], [])
+        self.release('N.end')
+        self.assertEqual(self.finish(p, timeout=30)[0], 0)
+
     def test_05_capacity_env_wins_and_bad_values_count_as_one(self):
         m = base.load_slot_module()
 
@@ -153,8 +256,9 @@ class TestLane(LowCpu):
         saved = os.environ.pop('SLOT_LOWCPU_MAX', None)
         try:
             self.assertEqual(m.lowcpu_capacity(St()), (2, 'default'))
-            for text, want in (('0', 0), ('1', 1), ('9', 2), ('-3', 0), ('banana', 1)):
-                with open(St.lowcpu_max_path, 'w') as f:
+            for text, want in ((b'0', 0), (b'1', 1), (b'9', 2), (b'-3', 0), (b'banana', 1), (b'inf', 1),
+                               (b'nan', 1), (b'\xff\xfe2', 1)):
+                with open(St.lowcpu_max_path, 'wb') as f:
                     f.write(text)
                 self.assertEqual(m.lowcpu_capacity(St())[0], want, text)
             os.environ['SLOT_LOWCPU_MAX'] = '2'
@@ -163,6 +267,19 @@ class TestLane(LowCpu):
             os.environ.pop('SLOT_LOWCPU_MAX', None)
             if saved is not None:
                 os.environ['SLOT_LOWCPU_MAX'] = saved
+
+    def test_05b_every_lane_survives_a_bad_kill_switch_file(self):
+        for text in (b'inf', b'\xff\xfe2'):
+            os.makedirs(self.state, exist_ok=True)
+            for lane in ('heavy', 'light', 'lowcpu'):
+                with open(os.path.join(self.state, lane + '_max'), 'wb') as f:
+                    f.write(text)
+            env = self.env()
+            env.pop('SLOT_HEAVY_MAX')
+            lanes = self.status('--json', env=env)['lanes']
+            for lane in ('heavy', 'light', 'lowcpu'):
+                self.assertEqual(lanes[lane][lane + '_max'], 1, (lane, text))
+                self.assertIn('(invalid)', lanes[lane][lane + '_max_src'])
 
     def test_06_waits_without_a_seat_while_memory_is_short(self):
         env = self.env(SLOT_FAKE_MEM_FREE_PCT='5', SLOT_LOAD_MAX_SECONDS='600', SLOT_LIGHT_GATE_POLL='0.2')
@@ -230,6 +347,87 @@ class TestGuard(LowCpu):
         self.release('H')
         self.finish_all(a, h)
 
+    def test_20_no_lowcpu_job_joins_a_busy_one_so_the_heavy_job_gets_its_turn(self):
+        a = self.py_job('B', BUSY)
+        self.wait_text(self.err_path('B'), r"lowcpu job 'B' is using the processor")
+        h = self.run_flag('H', opts=['--urgent'])
+        self.waits('H', r"the lowcpu job 'B' is using the processor")
+        w1 = self.low('W1', opts=['--urgent'])               # the second seat is free
+        why = r"the lowcpu job 'B' is using the processor: no new lowcpu job starts"
+        self.waits('W1', why)
+        w2 = self.low('W2')
+        self.waits('W2', why)                                # not only the head says why
+        self.assertRegex(self.lc(self.status('--json'))['waiting'], why)
+        self.assertRegex(self.status(), r'LOWCPU QUEUE · 2 waiting · ' + why)
+        time.sleep(2)
+        self.assertFalse(self.has_event('S', 'W1') or self.has_event('S', 'W2'))
+        self.release('B')
+        for ident in ('H', 'W1', 'W2'):
+            self.wait_event('S', ident, timeout=20)
+        for ident in ('H', 'W1', 'W2'):
+            self.release(ident)
+        self.finish_all(a, h, w1, w2)
+
+    def test_21_the_waiting_heavy_job_starts_before_the_free_seat_is_filled(self):
+        """The busy job ends while another lowcpu job runs that is not marked (yet). The heavy job looks
+        at the queue far less often here than the lowcpu one, and must still go first."""
+        a = self.low('A')
+        self.wait_event('S', 'A')
+        b = self.py_job('B', BUSY)
+        self.wait_text(self.err_path('B'), r"lowcpu job 'B' is using the processor")
+        h = self.run_flag('H', env=self.env(SLOT_QUEUE_POLL='3'))
+        self.waits('H', r"the lowcpu job 'B' is using the processor")
+        w = self.low('W')
+        self.waits('W', r"the lowcpu job 'B' is using the processor")
+        self.release('B')
+        self.wait_event('S', 'W', timeout=30)
+        self.assertEqual([e[1] for e in self.read_events() if e[0] == 'S'], ['A', 'H', 'W'])
+        for ident in ('A', 'H', 'W'):
+            self.release(ident)
+        self.finish_all(a, b, h, w)
+
+    def test_22_heavy_max_two_leaves_room_for_one_heavy_job_beside_a_busy_one(self):
+        env = self.env(SLOT_HEAVY_MAX='2')
+        a = self.py_job('B', BUSY, env=env)
+        self.wait_text(self.err_path('B'), r"lowcpu job 'B' is using the processor")
+        h1 = self.run_flag('H1', opts=['--uses', 'host'], env=env)
+        self.wait_event('S', 'H1', timeout=15)
+        self.assertTrue(self.lc(self.status('--json', env=env))['holders'][0]['cpu_busy'])
+        h2 = self.run_flag('H2', opts=['--uses', 'host'], env=env)
+        self.waits('H2', r"the lowcpu job 'B' is using the processor: it counts as a heavy job \(heavy_max=2")
+        for ident in ('B', 'H1', 'H2'):
+            self.release(ident)
+        self.finish_all(a, h1, h2)
+
+    def test_23_the_mark_clears_and_the_lane_opens_when_the_job_calms_down(self):
+        a = self.py_job('B', BUSY_THEN_CALM)
+        self.wait_text(self.err_path('B'), r"lowcpu job 'B' is using the processor")
+        w = self.low('W')
+        self.waits('W', r"no new lowcpu job starts")
+        self.release('B.calm')
+        self.wait_event('S', 'W', timeout=20)
+        self.release('W')
+        self.release('B')
+        self.finish_all(a, w)
+
+    def test_24_a_busy_parent_does_not_hold_back_its_own_nested_heavy_job(self):
+        """P keeps the processor busy and its child queues a heavy job without SLOT_HELD."""
+        code = ('import os, subprocess, sys, time\n'
+                'slot, flag = sys.argv[1:]\n'
+                't = time.time()\n'
+                'while not os.path.exists(flag + ".busy") and time.time() - t < 60: pass\n'
+                'env = dict(os.environ)\n'
+                'env.pop("SLOT_HELD")\n'
+                'p = subprocess.Popen([slot, "run", "--label", "N", "--max-wait", "15", "--", "true"], env=env)\n'
+                'while p.poll() is None and time.time() - t < 60: pass\n'
+                'sys.exit(p.returncode)\n')
+        p = self.slotb(SLOT, 'run', '--weight', 'lowcpu', '--label', 'P', '--', sys.executable, '-c', code, SLOT,
+                       self.flag('P'), stderr_path=self.err_path('P'))
+        self.wait_text(self.err_path('P'), r"lowcpu job 'P' is using the processor")
+        self.release('P.busy')
+        self.assertEqual(p.wait(timeout=60), 0, self.err_text(self.err_path('P')))
+        self.assertEqual(self.log()['N']['exit'], 0)
+
     def test_14_a_leftover_busy_record_without_its_lock_blocks_nothing(self):
         self.write_state('holder-lowcpu.json', json.dumps(
             {'pid': os.getpid(), 'token': 'x', 'label': 'leftover', 'cpu_busy': True}))
@@ -240,6 +438,57 @@ class TestGuard(LowCpu):
 
 
 class TestGuardMath(unittest.TestCase):
+    def linux_guard(self, tables):
+        """A guard on a fake clock (one sample a second, a 2 s window) reading these process tables."""
+        m = base.load_slot_module()
+        clock = [100.0]
+
+        class Time(object):
+            monotonic = staticmethod(lambda: clock[0])
+        m.time, m.IS_LINUX = Time, True
+        m.cpu_stats = lambda: tables.pop(0)
+        guard = m.CpuGuard(10)
+        guard.limit, guard.window, guard.every = 150.0, 2.0, 1.0
+
+        def step():
+            guard.tick()
+            clock[0] += 1.0
+            return guard.pct, guard.busy
+        return step
+
+    def test_a_child_reaped_during_the_scan_is_not_cpu_use(self):
+        """The parent (10) is read before it reaps its child (11, 500 s of CPU), the child after: one
+        total lacks the 500 s, the next has them again. The job did nothing."""
+        step = self.linux_guard([{10: (1, 0, 1.0), 11: (10, 0, 500.0)}, {10: (1, 0, 1.0)},
+                                 {10: (1, 0, 501.0)}, {10: (1, 0, 501.0)}, {10: (1, 0, 501.0)}])
+        self.assertEqual([step() for _ in range(5)],
+                         [(None, False), (None, False), (0.0, False), (0.0, False), (0.0, False)])
+
+    def test_a_process_that_leaves_the_job_does_not_blind_the_guard(self):
+        """Process 11 detaches and takes its 500 s out of the total for good; 10 goes on using 2 cores."""
+        step = self.linux_guard([{10: (1, 0, 0.0), 11: (10, 0, 500.0)}] +
+                                [{10: (1, 0, 2.0 * i)} for i in range(1, 6)])
+        self.assertEqual([step() for _ in range(6)][-1], (200.0, True))
+
+    def test_the_gate_limit_counts_only_time_the_gate_was_closed(self):
+        m = base.load_slot_module()
+        reason = ['memory free 2% < 15%']
+        m.light_gate_reason = lambda *a: reason[0]
+        m.say = lambda text: None
+        gate = m.LightGate(0.0, 'lowcpu')                     # queued long ago
+        gate.lmax, gate.poll = 100.0, 0.0
+        m.time = type('Time', (), {'time': staticmethod(lambda: 0.0)})
+        self.assertFalse(gate.open(1000.0))
+        self.assertFalse(gate.open(1060.0))
+        gate.pause(1060.0)                                   # another job took the seat
+        self.assertFalse(gate.open(5000.0))
+        self.assertAlmostEqual(gate.waited(5000.0), 60.0)
+        self.assertFalse(gate.open(5030.0))
+        self.assertTrue(gate.open(5040.0))
+        light = m.LightGate(0.0)                             # light lane: still from the queue time
+        light.lmax = 100.0
+        self.assertTrue(light.open(1000.0))
+
     def test_without_reaped_children_times_only_growth_counts(self):
         """macOS `ps`: a pid's own CPU time only. A child that ends must not cancel what the others used,
         and a child first seen now counts in full."""

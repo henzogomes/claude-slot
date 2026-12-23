@@ -8,7 +8,7 @@
     {
       "name": "slot",
       "source": "./plugins/slot",
-      "description": "Machine-wide job queue for Claude Code: one heavy job (tests, builds, pushes) at a time across every session, plus a light lane for lint-class jobs."
+      "description": "Machine-wide job queue for Claude Code: one heavy job (tests, builds, pushes) at a time across every session, plus a light lane for lint-class jobs and a lowcpu lane for long jobs that mostly wait."
     }
   ]
 }

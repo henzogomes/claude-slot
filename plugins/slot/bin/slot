@@ -207,7 +207,7 @@ COMMANDS
       A lease on a named lock for work that spans many commands (an agent driving a browser). See
       NAMED LOCKS.
   slot status [--json]
-      Both lanes: holder(s) (label, class, uses, pid, age, cwd, command), the ordered queue
+      Every lane: holder(s) (label, class, uses, pid, age, cwd, command), the ordered queue
       (position, class, uses, label, waited, cwd, est) and, for the heavy lane, a `waiting:` line
       saying why the head is not running yet. Shows OVERDUE when a heavy holder has run longer
       than SLOT_OVERDUE_SECONDS and LIGHT-OVERRUN when the light holder has run longer than
@@ -223,14 +223,15 @@ COMMANDS
       seated light holders, oldest first; `holder` = the oldest), light_max, light_max_src,
       running, unregistered_seats, parked (light jobs whose seat is released, see LIGHT LANE
       v4), waiting (why the light head is not running, or null); light holder entries gain
-      seat and parked_s; light queue entries gain resume and old_ticket. Holder entries of both
+      seat and parked_s; light queue entries gain resume and old_ticket. Holder entries of all
       lanes (and parked ones) carry owner_pid, owner_cwd, owner_gone, owner_gone_at,
       owner_moved_to, owner_moved_at, owner_kept_by, owner_kept_at and owner_bg_matches (see
       SESSION WATCH). Named locks (0.2.0) add the top-level key locks: [{name, holder, waiters}]
       for every lock that is held or waited for (see NAMED LOCKS); [] when none is. The lowcpu
       lane (0.4.0) adds lanes.lowcpu: {holder, queue, holders, lowcpu_max, lowcpu_max_src, running,
-      unregistered_seats, waiting}; its holder entries carry seat, overdue, cpu_busy and cpu_pct
-      (the window average, % of one core, kept up to date while marked; null if never marked).
+      unregistered_seats, parked, waiting}; its holder entries carry seat, overdue, parked_s, cpu_busy
+      and cpu_pct (the window average, % of one core, kept up to date while marked; null if never
+      marked) and its queue entries resume.
   slot stats [--since 7d|24h|YYYY-MM-DD] [--session NAME] [--top N] [--json]
       Analyses log.jsonl: waits per lane, per session, per kind of job, and light-lane candidates.
   slot log [--tail N]
@@ -242,8 +243,9 @@ COMMANDS
       many queued tickets it started ahead of), paired_with (labels of the heavy jobs that ran
       at the same time, [] when it ran alone) and alongside (true when paired_with is non-empty).
       v4 adds: light_max (the light cap when the job started), light_parent (label of the light
-      job whose seat this job's queueing released, else null); lowcpu records (lane = lowcpu)
-      carry lowcpu_seat, lowcpu_max, gate_wait_s, cpu_busy (the processor guard marked it) and
+      job whose seat this job's queueing released, else null) and lowcpu_parent (the same for a
+      lowcpu job); lowcpu records (lane = lowcpu) carry lowcpu_seat, lowcpu_max, gate_wait_s,
+      seat_released, released_n, parked_s, cpu_busy (the processor guard marked it) and
       busy_s (seconds it was marked). On light records: light_seat
       (1 or 2), gate_wait_s (seconds the ticket waited for the light gate WITHOUT a seat),
       seat_released (true when the job gave its seat up while a child waited on slot),
@@ -257,7 +259,8 @@ COMMANDS
       and lock_wait_s (seconds spent waiting for them).
 
 LANES (v2, heavy lane extended in v3)
-  Two lanes, each with its own FIFO queue:
+  Three lanes, each with its own queue. The third, lowcpu, takes long jobs that mostly wait (see
+  LOWCPU LANE). The first two:
     heavy  at most TWO heavy jobs at a time, and two only under the HEAVY PAIRING rules below;
            otherwise ONE (as in v2). Two Docker/Testcontainers jobs never run together: two
            heavy jobs at once once drove the load to 42.
@@ -265,7 +268,6 @@ LANES (v2, heavy lane extended in v3)
            lane runs. Kill switch: <state dir>/light_max = 1 (see LIGHT LANE v4).
   A heavy job blocks other heavy jobs only; a light job blocks other light jobs only. A light job
   with the heavy lane idle runs at once. Declare light with --weight light. No flag = heavy.
-  A third lane, lowcpu, takes long jobs that mostly wait (see LOWCPU LANE).
 
   WHAT TO LABEL LIGHT: lint / ruff / black / gitleaks, mypy, small unit tests you expect to finish
   under ~2 minutes with NO Docker/Testcontainers, git commit gates, and pushes whose hook runs
@@ -287,7 +289,7 @@ LANES (v2, heavy lane extended in v3)
   the gate off. A failing probe fails OPEN (stderr note), it never blocks. The gate is checked
   every SLOT_LIGHT_GATE_POLL seconds (default 5). Light jobs skip the foreign-process check.
 
-  --urgent (either weight): the ticket sorts ahead of every non-urgent ticket in its lane
+  --urgent (any weight): the ticket sorts ahead of every non-urgent ticket in its lane
   (urgent tickets FIFO among themselves, urgent beats batch aging). It NEVER preempts a running
   job. Use it only for a job that blocks a merge or a teammate, not for convenience: if
   everyone is urgent, nobody is.
@@ -344,8 +346,8 @@ LIGHT LANE v4 ("1 heavy + 2 light")
   child waits on slot AND while that child runs. When the last request is gone it takes a seat
   back through a resume ticket that sorts at the head of the light queue (no gate wait). A
   parked job's SLOT_HELD stays valid (the record moves to light-park/<token>.parked.json), so
-  re-entrancy is unchanged. A re-entrant nested call (valid SLOT_HELD, the normal case: git
-  hooks inherit it) never queues, so it never parks anything.
+  re-entrancy is unchanged. Lowcpu jobs do the same in their own lane. A re-entrant nested call
+  (valid SLOT_HELD, the normal case: git hooks inherit it) never queues, so it never parks anything.
 
 LOWCPU LANE (0.4.0)
   For long jobs that use little processor time: they run in real time, wait on a device or sleep on
@@ -353,18 +355,26 @@ LOWCPU LANE (0.4.0)
   Declare with --weight lowcpu; nothing moves there on its own.
   SEATS. Two (holder-lowcpu.lock, holder-lowcpu2.lock; tickets in queue-lowcpu/), FIFO with urgent
   first; --class has no effect. It runs beside the heavy and light lanes. Admission goes through the
-  light lane's gate (free memory and the heavy job's swap growth, same SLOT_LIGHT_* settings, same
-  SLOT_LOAD_MAX_SECONDS limit): a gated job waits WITHOUT a seat. No foreign-process check. A
-  nested `slot run` inside a lowcpu job is re-entrant, as in the other lanes.
+  light lane's gate (free memory and the heavy job's swap growth, same SLOT_LIGHT_* settings): a gated
+  job waits WITHOUT a seat. It gives up waiting after SLOT_LOAD_MAX_SECONDS too, but counted from
+  when the gate first closes on the job and only while the gate is what it waits for, so a long wait
+  for a seat does not use the limit up. No foreign-process check. A nested `slot run` inside a
+  lowcpu job is re-entrant, as in the other lanes; one that lost SLOT_HELD queues, and the lowcpu
+  job then gives its seat up while that child waits and runs, as in the light lane (SEAT RELEASE
+  above). Its processor use is not measured in that time.
   NOT for builds, test suites, typechecks or anything that starts containers.
   PROCESSOR GUARD. While the job runs, slot samples the CPU time of its process tree every
   SLOT_LOWCPU_SAMPLE seconds (default 5). When the average over the last SLOT_LOWCPU_WINDOW seconds
   (default 60) is SLOT_LOWCPU_BUSY_PCT percent of one core or more (default 150; 0 = guard off), the
-  holder is marked cpu_busy (`busy: label it heavy` in `slot status`, one line on stderr) and NO NEW
-  HEAVY JOB STARTS while it stays marked: it counts against heavy_max. Nothing is stopped or moved;
-  a heavy job already running goes on. The mark clears when the average drops or the job ends.
-  Not counted: CPU spent in containers, in processes that detach from the job and, on macOS, in
-  processes that start and end between two samples (Linux counts those through their parent).
+  holder is marked cpu_busy (`busy: label it heavy` in `slot status`, one line on stderr). While it
+  stays marked it COUNTS AS A HEAVY JOB against heavy_max: with the default heavy_max = 1 no new
+  heavy job starts, with 2 one can still run beside it. NO NEW LOWCPU JOB STARTS either, --urgent
+  included, and when the mark clears a waiting heavy job goes before the second lowcpu seat is
+  filled: so a heavy job waits at most for the lowcpu jobs already running. Nothing is stopped or
+  moved; a heavy job already running goes on. The mark clears when the average drops or the job ends.
+  Not counted: CPU spent in containers and in processes that detach from the job. Processes that
+  start and end between two samples are not counted on macOS; Linux counts them through their
+  parent, but only when the parent waits for them (not when it ignores SIGCHLD, for example).
   KILL SWITCH: `echo 1 > <state dir>/lowcpu_max` (one seat) or `echo 0 > ...` (lane off: new
   --weight lowcpu jobs queue in the heavy lane; jobs already queued or running in the lowcpu lane
   finish there, one at a time). SLOT_LOWCPU_MAX does the same for one process and wins over the
@@ -377,7 +387,7 @@ QUEUE SEMANTICS
   A batch ticket only gets its turn when no live gate ticket is queued, unless it has waited
   longer than SLOT_BATCH_MAX_WAIT (aging): it is then promoted to gate class keeping its original
   queue time. Use --class batch for benchmarks and full suites, gate (default) for pushes and
-  targeted tests. The light lane is plain FIFO (urgent first); --class has no effect there.
+  targeted tests. The light and lowcpu lanes are plain FIFO (urgent first); --class has no effect there.
   Light lane (v4): see LIGHT LANE v4; v1-v3 light waiters only attempt holder-light.lock as
   the first live ticket, which gives FIFO. Heavy lane (v3): each waiter takes the short-lived admission lock
   (admit.lock), recomputes the order and the pairing rules, and only the chosen ticket takes a
@@ -385,14 +395,14 @@ QUEUE SEMANTICS
   admission lock. Dead tickets (owner gone) are pruned by anyone who sees them.
   While queued, one line goes to stderr on entry and every 60 s:
       slot: queued #3 (2 ahead) behind 'my-api pytest -q' running 12m
-  (light lane: `queued #1 (0 ahead) [light lane] behind ...`)
+  (other lanes: `queued #1 (0 ahead) [light lane] behind ...`)
   and `slot: running 'label' (waited 4m)` when the turn starts. Nothing else is printed on stderr
   except foreign-process / load waiting lines, the light gate lines and the LOADED notice.
   Heavy lane: once holding the lock, slot looks for foreign heavy processes (test runs and pushes
   started outside the queue, e.g. in your own terminal; see FOREIGN PROCESSES), then does the load
   wait (1-min load >= core count: re-check every 30 s, at most
   SLOT_LOAD_MAX_SECONDS, then prints LOADED and proceeds). Descendants of ANY slot holder wrapper
-  (either lane) are queue-aware and never count as foreign.
+  (any lane) are queue-aware and never count as foreign.
 
 CURRENT DEFAULTS (since 2026-12-10; they replace parts of the older text above)
   NO LOAD WAIT. A heavy job does not wait for the load average to drop (it mostly measured the job
@@ -464,7 +474,7 @@ STATE LAYOUT (<state dir>, default ~/.claude/state/slot)
                                           holder-lowcpu2.lock, holder-lowcpu2.json, admit-lowcpu.lock
   lowcpu kill switch (optional):          lowcpu_max (a number: 1 = one seat, 0 = lane off)
   light kill switch (v4, optional):       light_max (a number: 1 = one light job at a time)
-  light seat release (v4):                light-park/ (<token>.<pid>.req requests, flocked by
+  seat release (v4, light and lowcpu):    light-park/ (<token>.<pid>.req requests, flocked by
                                           the requester; <token>.parked.json parked holders)
   other files:                            log.jsonl (one record per finished job), metrics/,
                                           foreign-past.json, guard.jsonl (the plugin's guard hook)
@@ -475,7 +485,7 @@ STATE LAYOUT (<state dir>, default ~/.claude/state/slot)
 
 RE-ENTRANCY
   The wrapper exports SLOT_HELD=<state-dir-hash>:<holder token> to the child. A `slot run` whose
-  SLOT_HELD matches the CURRENT live holder token of ANY seat of EITHER lane (or of a parked light
+  SLOT_HELD matches the CURRENT live holder token of ANY seat of ANY lane (or of a parked
   job, v4) runs CMD directly (exec, no queue, no log record), so `slot run -- git push` whose pre-push hook also calls `slot run -- ...`
   cannot deadlock. A stale or mismatching SLOT_HELD is ignored.
 
@@ -580,7 +590,7 @@ NAMED LOCKS (0.2.0)
 
 KNOWN GAP
   The lock fd is close-on-exec (not inherited), so a wrapper that is SIGKILLed releases the lock
-  immediately and the next waiter proceeds (both lanes). The price: if the wrapper is SIGKILLed,
+  immediately and the next waiter proceeds (every lane). The price: if the wrapper is SIGKILLed,
   its child (a different process group) keeps running WITHOUT the lock. That is the foreign-
   process check's job for the next heavy job, but it is a real gap; no log record is written for
   it either. A job mislabelled light that is really heavy is only caught by the load gate and the
@@ -644,7 +654,7 @@ ENVIRONMENT
   SLOT_LOWCPU_BUSY_PCT    processor guard threshold, percent of one core (default 150; <= 0 = off)
   SLOT_LOWCPU_WINDOW      seconds the guard averages over (default 60)
   SLOT_LOWCPU_SAMPLE      seconds between the guard's samples (default 5)
-  SLOT_PARK_POLL          v4: seconds between a light holder's checks for park requests
+  SLOT_PARK_POLL          v4: seconds between a light or lowcpu holder's checks for park requests
                           (default 1)
   SLOT_QUEUE_POLL         seconds a waiting heavy job sleeps between looks at the queue: the base
                           of the 1-2 s interval (2-5 s from the 4th place on, 2x-5x the base).
@@ -831,6 +841,9 @@ class State(object):
     def lanes(self):
         return (self.heavy, self.light, self.lowcpu)
 
+    def lane_admitpath(self, lane):
+        return {'light': self.light_admitpath, 'lowcpu': self.lowcpu_admitpath}.get(lane.name, self.admitpath)
+
     def lane(self, weight):
         return {'light': self.light, 'lowcpu': self.lowcpu}.get(weight, self.heavy)
 
@@ -929,8 +942,8 @@ def read_queue(lane, prune=True):
         # v4: a light ticket written before v4 belongs to a wrapper that only knows light seat 1
         v = t.get('v')
         t['_old'] = not (isinstance(v, int) and v >= LIGHT_V)
-        # v4: a parked light job taking its seat back sorts first in the light lane
-        t['_resume'] = bool(lane.light and t.get('resume'))
+        # v4: a parked light (or lowcpu) job taking its seat back sorts first in its lane
+        t['_resume'] = bool(lane.name != 'heavy' and t.get('resume'))
         out.append(t)
     sjf = lane.name == 'heavy' and os.environ.get('SLOT_SJF', '1') != '0'
     aging = env_num('SLOT_SJF_AGING', 600.0)
@@ -2224,7 +2237,7 @@ def find_foreign(rows, me, extra_roots=()):
 
 
 def holder_pids(st):
-    """PIDs of the live holder wrappers of every seat of BOTH lanes, plus parked light jobs (v4)
+    """PIDs of the live holder wrappers of every seat of every lane, plus parked jobs (v4)
     (their descendants are queue-aware)."""
     pids = []
     for h in [h for ln in st.lanes for _, h in read_holders(ln)] + read_parked(st):
@@ -2463,11 +2476,13 @@ def heavy_capacity(st):
                 raw = f.read()
         except FileNotFoundError:
             return HEAVY_MAX_DEFAULT, 'default'
+        except UnicodeDecodeError:
+            return 1, src + ' (invalid)'
         except OSError:
             return 1, src + ' (unreadable)'
     try:
         v = int(float(raw.strip()))
-    except ValueError:
+    except (ValueError, OverflowError):      # OverflowError: inf
         return 1, src + ' (invalid)'
     return max(1, min(HEAVY_MAX_LIMIT, v)), src
 
@@ -2530,7 +2545,7 @@ def heavy_occupants(st, ignore_seats=()):
     return occ
 
 
-def heavy_decision(st, queue, now, ignore_seats=(), probe_cache=None):
+def heavy_decision(st, queue, now, ignore_seats=(), probe_cache=None, busy=None):
     """Who may take a heavy seat now. Pure read: takes no lock (the caller holds admit.lock when
     it acts on the answer). Returns a dict:
       running  [Occupant]   free  [Seat]   cap, cap_src
@@ -2538,7 +2553,8 @@ def heavy_decision(st, queue, now, ignore_seats=(), probe_cache=None):
       head     queue[0] (or None)   protected  head waited > window
       reason   why the head is not starting (None when the head is chosen / queue empty)
       probe    {load, load_max, mem_pressure} when the probes ran.
-    A lowcpu job the processor guard marked busy counts against the cap, like a heavy job."""
+    A lowcpu job the processor guard marked busy counts against the cap, like a heavy job (`busy` =
+    their labels when the caller has read them already)."""
     running = heavy_occupants(st, ignore_seats)
     hold_pids = set()
     for o in running:
@@ -2555,9 +2571,11 @@ def heavy_decision(st, queue, now, ignore_seats=(), probe_cache=None):
          'head': head, 'protected': protected, 'reason': None, 'probe': None, 'queue': queue}
     if not queue:
         return d
-    busy = busy_lowcpu(st)
+    if busy is None:
+        busy = busy_lowcpu(st)
     if busy and len(running) < cap <= len(running) + len(busy):
-        d['reason'] = "the lowcpu job '%s' is using the processor: no heavy job starts while it does" % busy[0]
+        d['reason'] = "the lowcpu job '%s' is using the processor: it counts as a heavy job (heavy_max=%d, %s)" % (
+            busy[0], cap, cap_src)
         return d
     if not running:
         if free:
@@ -2656,11 +2674,13 @@ def light_capacity(st):
                 raw = f.read()
         except FileNotFoundError:
             return LIGHT_MAX_DEFAULT, 'default'
+        except UnicodeDecodeError:
+            return 1, src + ' (invalid)'
         except OSError:
             return 1, src + ' (unreadable)'
     try:
         v = int(float(raw.strip()))
-    except ValueError:
+    except (ValueError, OverflowError):      # OverflowError: inf
         return 1, src + ' (invalid)'
     return max(1, min(LIGHT_MAX_DEFAULT, v)), src
 
@@ -2670,7 +2690,7 @@ def parked_path(st, token):
 
 
 def read_parked(st):
-    """Live parked light holder records (v4): a light job whose seat is released."""
+    """Live parked holder records (v4): a light or lowcpu job whose seat is released."""
     try:
         names = os.listdir(st.parkdir)
     except OSError:
@@ -2722,13 +2742,13 @@ def live_park_requests(st, token=None, prune=True):
 
 
 def request_park(st, label):
-    """Called by a `slot run` that is about to queue (not re-entrant). If a light holder wrapper
-    (seated or parked) is one of our ancestors, leave a park request for it, flocked by us for
-    our whole life. Returns (fd, path, parent_label) or None. Never raises: parking is an
-    optimisation, a failure here only means the light seat stays held (the v3 behaviour)."""
+    """Called by a `slot run` that is about to queue (not re-entrant). If a light or lowcpu holder
+    wrapper (seated or parked) is one of our ancestors, leave a park request for it, flocked by us
+    for our whole life. Returns (fd, path, parent_label, parent_lane) or None. Never raises: a
+    failure here only means the parent's seat stays held (the v3 behaviour)."""
     try:
         cands = {}
-        for _, h in read_holders(st.light):
+        for _, h in read_holders(st.light) + read_holders(st.lowcpu):
             cands[h.get('pid')] = h
         for h in read_parked(st):
             cands[h.get('pid')] = h
@@ -2764,9 +2784,9 @@ def request_park(st, label):
             except OSError:
                 pass
             raise
-        return fd, path, h.get('label')
+        return fd, path, h.get('label'), h.get('lane') or 'light'
     except Exception as e:
-        say('note: could not leave a light-seat park request (%s: %s); continuing' % (
+        say('note: could not leave a seat park request (%s: %s); continuing' % (
             type(e).__name__, e))
         return None
 
@@ -2783,19 +2803,45 @@ def lowcpu_capacity(st):
                 raw = f.read()
         except FileNotFoundError:
             return LOWCPU_MAX_DEFAULT, 'default'
+        except UnicodeDecodeError:
+            return 1, src + ' (invalid)'
         except OSError:
             return 1, src + ' (unreadable)'
     try:
         v = int(float(raw.strip()))
-    except ValueError:
+    except (ValueError, OverflowError):      # OverflowError: inf
         return 1, src + ' (invalid)'
     return max(0, min(LOWCPU_MAX_DEFAULT, v)), src
 
 
-def busy_lowcpu(st):
+def parked_in(st, lane):
+    """Live parked records of one lane (light-park/ is shared by the light and lowcpu lanes)."""
+    return [h for h in read_parked(st) if (h.get('lane') or 'light') == lane.name]
+
+
+def busy_lowcpu(st, ignore_seats=()):
     """Labels of the running lowcpu jobs the processor guard marked busy. The seat lock must be held:
-    a record left behind by a killed wrapper counts for nothing."""
-    return [o.label for o in light_occupants(st, lane=st.lowcpu) if (o.holder or {}).get('cpu_busy')]
+    a record left behind by a killed wrapper counts for nothing. A parked job that waits to take
+    its seat back counts too."""
+    recs = [o.holder or {} for o in light_occupants(st, ignore_seats, st.lowcpu)] + parked_in(st, st.lowcpu)
+    return [h.get('label') or '?' for h in recs if h.get('cpu_busy')]
+
+
+def lowcpu_hold(st, running, ignore_seats=()):
+    """Why no new lowcpu job may start although a seat may be free, or None. This bounds the wait of a
+    heavy job held back by the processor guard: it waits at most for the lowcpu jobs that already
+    run. While one is marked busy nothing joins them. Once none is, the heavy job may start, and it
+    goes first as long as another lowcpu job runs (that one could be marked before the heavy job's
+    next poll, with a new job already in the free seat). With no lowcpu job running there is nothing
+    to hold: a new one can only be marked after a full window."""
+    busy = busy_lowcpu(st, ignore_seats)
+    if busy:
+        return "the lowcpu job '%s' is using the processor: no new lowcpu job starts while it does" % busy[0]
+    if running or parked_in(st, st.lowcpu):
+        chosen = heavy_decision(st, read_queue(st.heavy), time.time(), busy=busy)['chosen']
+        if chosen is not None:
+            return "the heavy job '%s' starts first" % chosen.get('label')
+    return None
 
 
 class CpuGuard(object):
@@ -2816,6 +2862,14 @@ class CpuGuard(object):
         self.pct = None          # average over the last full window, % of one core
         self.busy_s = 0.0
         self.ever = False
+        self.behind = 0.0        # Linux: how far the last total fell (<= 0), see tick()
+
+    def reset(self):
+        """Forget the samples and the mark (the job is parked: a job of its own waits or runs in
+        another seat, and its CPU time is not this job's). True when it was marked."""
+        was, self.busy = self.busy, False
+        self.samples, self.prev, self.behind, self.due = [], None, 0.0, 0.0
+        return was
 
     def tick(self):
         """Take a sample when one is due. True when `busy` changed. Never raises."""
@@ -2833,7 +2887,13 @@ class CpuGuard(object):
             return False
         dt = now - prev[0]
         if IS_LINUX:
-            used = max(0.0, sum(cur.values()) - sum(prev[1].values()))
+            # The scan is not atomic: a parent read just before it reaps a child, and the child just
+            # after, leaves the child's whole time out of this total; the next total has it again. So
+            # a fall is taken off the next sample, else that jump would look like CPU use. Off the
+            # next one only: when a process detaches from the job the total falls for good.
+            diff = sum(cur.values()) - sum(prev[1].values())
+            used = max(0.0, diff + self.behind)
+            self.behind = min(0.0, diff)
         else:
             used = sum(max(0.0, v - prev[1].get(p, 0.0)) for p, v in cur.items())
         if self.busy:
@@ -2868,7 +2928,9 @@ def light_decision(st, queue, ignore_seats=(), lane=None):
       old     a pre-v4 ticket is queued (then only seat 1 is used)
       queue   the live queue minus tickets of current holders
       eligible  the first len(free-and-allowed) tickets of the queue
-      reason  why the head may not start (None when it may)."""
+      reason  why the head may not start (None when it may)
+    In the lowcpu lane lowcpu_hold() can keep new jobs out of a free seat; a parked job taking its
+    seat back is already running, so it is not held."""
     lane = lane or st.light
     running = light_occupants(st, ignore_seats, lane)
     hold_pids = set(o.holder.get('pid') for o in running if o.holder)
@@ -2885,6 +2947,12 @@ def light_decision(st, queue, ignore_seats=(), lane=None):
     n = max(0, min(len(free), eff - len(running)))
     d = {'running': running, 'free': free, 'cap': cap, 'cap_src': cap_src, 'old': old,
          'queue': queue, 'eligible': queue[:n], 'reason': None}
+    hold = lowcpu_hold(st, running, ignore_seats) if queue and lane.name == 'lowcpu' else None
+    if hold:
+        d['eligible'] = [t for t in d['eligible'] if t['_resume']]
+        if not d['eligible']:
+            d['reason'] = hold
+            return d
     if queue and n == 0:
         if old and len(running) >= 1 and cap > 1:
             d['reason'] = ('old-format (pre-v4) light ticket queued: second light seat off until '
@@ -2898,7 +2966,9 @@ def light_decision(st, queue, ignore_seats=(), lane=None):
 
 class LightGate(object):
     """The light admission gate, checked by an eligible ticket BEFORE it takes a seat (v4).
-    The give-up timer counts from the ticket's queue time."""
+    Light lane: the give-up timer counts from the ticket's queue time. Lowcpu lane: from when the gate
+    first closes on the ticket, and only while the gate is what keeps it waiting (waiting for a seat
+    can take far longer than the limit there, which must not use it up)."""
 
     def __init__(self, queued_at, lane='light'):
         self.lane = lane
@@ -2913,7 +2983,19 @@ class LightGate(object):
         self.last_msg = None
         self.noted = set()
         self.gated_since = None
+        self.closed_at = None      # lowcpu: the gate has been closed on the ticket since then
+        self.held = 0.0            # lowcpu: seconds it was closed before that
         self.loaded = False
+
+    def spent(self, now):
+        """Seconds that count towards the give-up limit."""
+        if self.lane == 'light':
+            return now - self.start
+        return self.held + (0.0 if self.closed_at is None else max(0.0, now - self.closed_at))
+
+    def pause(self, now):
+        """The gate is open, or something else keeps the ticket waiting: stop the lowcpu timer."""
+        self.held, self.closed_at = self.spent(now), None
 
     @property
     def off(self):
@@ -2926,12 +3008,15 @@ class LightGate(object):
             self.reason = light_gate_reason(self.limit, self.min_free, self.noted)
             self.checked = time.time()
         if self.reason is None:
+            self.pause(now)
             return True
         if self.gated_since is None:
             self.gated_since = now
-        if now - self.start >= self.lmax:
+        if self.closed_at is None:
+            self.closed_at = now
+        if self.spent(now) >= self.lmax:
             say('LOADED: %s lane gate still closed (%s) after %ds - proceeding' % (
-                self.lane, self.reason, now - self.start))
+                self.lane, self.reason, self.spent(now)))
             self.loaded = True
             return True
         if self.last_msg is None or now - self.last_msg >= 60:
@@ -2940,15 +3025,17 @@ class LightGate(object):
         return False
 
     def nap(self, now):
-        return max(0.05, min(self.poll, self.start + self.lmax - now))
+        return max(0.05, min(self.poll, self.lmax - self.spent(now)))
 
     def waited(self, now):
+        if self.lane != 'light':
+            return self.spent(now)
         return 0.0 if self.gated_since is None else max(0.0, now - self.gated_since)
 
 
 def light_try_acquire(st, admit_fd, ticket_path, on_acquire, lane=None):
-    """One admission attempt under the lane's admission lock (admit-light.lock). Returns (seat, fd), None (not our turn or a
-    race lost) or False (admit-light.lock busy)."""
+    """One admission attempt under the lane's admission lock (admit-light.lock or admit-lowcpu.lock).
+    Returns (seat, fd), None (not our turn or a race lost) or False (that lock is busy)."""
     lane = lane or st.light
     if not try_flock(admit_fd, fcntl.LOCK_EX | fcntl.LOCK_NB):
         return False
@@ -2977,13 +3064,15 @@ def light_try_acquire(st, admit_fd, ticket_path, on_acquire, lane=None):
 
 
 def wait_turn_light(st, ticket_path, deadline, on_acquire, gate, watch=None, lane=None):
-    """v4 light lane (and the lowcpu lane, passed as `lane`): block until this ticket holds a seat. The gate is evaluated (outside
-    any lock) only by an eligible ticket, and a gated ticket holds NO seat. Returns (seat, fd).
+    """v4 light lane (and the lowcpu lane, passed as `lane`): block until this ticket holds a seat.
+    The gate is evaluated (outside any lock) only by an eligible ticket, and a gated ticket holds NO
+    seat. Returns (seat, fd).
     Raises OwnerGone when `watch` sees the owning session gone."""
     lane = lane or st.light
-    admit_fd = os.open(st.light_admitpath if lane.light else st.lowcpu_admitpath, os.O_RDWR | os.O_CREAT, 0o600)
+    admit_fd = os.open(st.lane_admitpath(lane), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         last_msg = None
+        last_why = ''
         while True:
             if watch is not None and watch.check():
                 raise OwnerGone()
@@ -3006,17 +3095,21 @@ def wait_turn_light(st, ticket_path, deadline, on_acquire, gate, watch=None, lan
                         continue
                 else:
                     gated = True
+            elif gate is not None:
+                gate.pause(now)
             now = time.time()
-            if not eligible and (last_msg is None or now - last_msg >= 60):
+            # the head says why it waits; in the lowcpu lane everyone does, again when that changes
+            why = (' (waiting: %s)' % d['reason']) if d['reason'] and (pos == 0 or not lane.light) else ''
+            if not eligible and (last_msg is None or now - last_msg >= 60 or
+                                 (not lane.light and why != last_why)):
                 hs = sorted((h for _, h in read_holders(lane)),
                             key=lambda h: h.get('started_at') or now)
                 behind = ''
                 if hs:
                     behind = ' behind ' + ' and '.join("'%s' running %s" % (
                         h.get('label'), fmt_dur(now - (h.get('started_at') or now))) for h in hs)
-                why = (' (waiting: %s)' % d['reason']) if d['reason'] and pos == 0 else ''
                 say('queued #%d (%d ahead) [%s lane]%s%s' % (pos + 1, pos, lane.name, behind, why))
-                last_msg = now
+                last_msg, last_why = now, why
             if deadline is not None and now >= deadline:
                 raise WaitTimeout()
             interval = random.uniform(0.3, 0.8) if pos < 2 else random.uniform(1.0, 3.0)
@@ -3030,12 +3123,13 @@ def wait_turn_light(st, ticket_path, deadline, on_acquire, gate, watch=None, lan
 
 
 class Parker(object):
-    """Run-phase side of the seat release (v4), used by a seated light holder wrapper while its
+    """Run-phase side of the seat release (v4), used by a seated light or lowcpu holder wrapper while its
     child runs. tick() is called every SLOT_PARK_POLL seconds; it never raises (a failure
     disables parking for this job and keeps the seat state consistent)."""
 
-    def __init__(self, st, job):
+    def __init__(self, st, job, lane):
         self.st = st
+        self.lane = lane
         self.job = job          # dict: holder, token, seat, lock_fd (mutated here)
         self.parked = False
         self.parked_at = None
@@ -3059,7 +3153,7 @@ class Parker(object):
                 self.reseat()
         except Exception as e:
             self.broken = True
-            say('note: light seat release disabled for this job (%s: %s)' % (type(e).__name__, e))
+            say('note: %s seat release disabled for this job (%s: %s)' % (self.lane.name, type(e).__name__, e))
 
     def park(self, reqs):
         j = self.job
@@ -3078,21 +3172,21 @@ class Parker(object):
         self.parked = True
         self.parked_at = time.time()
         self.released_n += 1
-        say("light seat %d released while '%s' waits on slot" % (
-            j['seat'].n, ', '.join(str(r.get('label')) for _, _, r in reqs)))
+        say("%s seat %d released while '%s' waits on slot" % (
+            self.lane.name, j['seat'].n, ', '.join(str(r.get('label')) for _, _, r in reqs)))
 
     def reseat(self):
         j = self.job
         if self.resume_path is None:
             qa = j['holder'].get('queued_at') or time.time()
-            self.resume_path, self.resume_fd = make_ticket(self.st.light, {
+            self.resume_path, self.resume_fd = make_ticket(self.lane, {
                 'label': j['holder'].get('label'), 'class': j['holder'].get('class'),
                 'cwd': j['holder'].get('cwd'), 'pid': os.getpid(), 'queued_at': qa,
-                'est': None, 'weight': 'light', 'urgent': True, 'resume': True,
+                'est': None, 'weight': self.lane.name, 'urgent': True, 'resume': True,
                 'uses': j['holder'].get('uses'), 'uses_src': j['holder'].get('uses_src'),
                 'v': SLOT_VERSION}, seq_ns=int(qa * 1e9))
         if self.admit_fd is None:
-            self.admit_fd = os.open(self.st.light_admitpath, os.O_RDWR | os.O_CREAT, 0o600)
+            self.admit_fd = os.open(self.st.lane_admitpath(self.lane), os.O_RDWR | os.O_CREAT, 0o600)
 
         def on_acquire(seat, d):
             now = time.time()
@@ -3107,12 +3201,17 @@ class Parker(object):
             except OSError:
                 pass
 
-        got = light_try_acquire(self.st, self.admit_fd, self.resume_path, on_acquire)
+        got = light_try_acquire(self.st, self.admit_fd, self.resume_path, on_acquire, lane=self.lane)
         if got:
             j['seat'], j['lock_fd'] = got
             self.parked = False
             self.parked_at = None
-            say("light seat %d taken back" % j['seat'].n)
+            say("%s seat %d taken back" % (self.lane.name, j['seat'].n))
+
+    @property
+    def child_waits(self):
+        """Parked for a live request (not merely waiting to take the seat back)."""
+        return self.parked and self.resume_path is None
 
     def drop_resume(self):
         if self.resume_path:
@@ -3350,7 +3449,7 @@ def resolve_exec(cmd):
 
 
 def nested_ok(st):
-    """SLOT_HELD matches the live holder token of EITHER lane."""
+    """SLOT_HELD matches a live holder token of any lane."""
     held = os.environ.get('SLOT_HELD')
     if not held or ':' not in held:
         return False
@@ -3361,7 +3460,7 @@ def nested_ok(st):
         for _, holder in read_holders(ln):
             if holder.get('token') == token:
                 return True
-    for holder in read_parked(st):          # v4: a parked light job stays re-entrant
+    for holder in read_parked(st):          # v4: a parked job stays re-entrant
         if holder.get('token') == token:
             return True
     return False
@@ -4600,7 +4699,7 @@ def cmd_run(args):
         say(msg)
         return code
 
-    if nested_ok(st):  # re-entrant call from inside a current holder's job (either lane)
+    if nested_ok(st):  # re-entrant call from inside a current holder's job (any lane)
         if locks:      # it holds the outer job's seat: take what the outer job does not hold
             return run_nested_locked(st, args, cmd, locks)
         try:
@@ -4641,7 +4740,7 @@ def cmd_run(args):
             weight = 'heavy'
             weight_src = 'lowcpu lane off (%s)' % cap_src
             say('the lowcpu lane is off (lowcpu_max=0, %s): queued in the heavy lane' % cap_src)
-    if weight == 'heavy':
+    if weight == 'heavy' and args.weight != 'lowcpu':   # a long job from the lowcpu lane is not light
         why = auto_lane_reason(cmd, os.getcwd(), args.no_auto_lane)
         if why:
             weight = 'light'
@@ -4668,9 +4767,9 @@ def cmd_run(args):
     seat = lane.seats[0]
     meta = {}            # v3 facts known at start: heavy_max, passed, paired_with at start
     exit_code = EXIT_INTERNAL
-    park = None          # v4: our park request on an ancestor light holder (fd, path, label)
+    park = None          # v4: our park request on an ancestor holder (fd, path, label, lane)
     jl = JobLocks(st, locks, label, lock_owner()) if locks else None   # named locks (0.2.0)
-    job = None           # v4: light run-phase state shared with the Parker
+    job = None           # v4: light / lowcpu run-phase state shared with the Parker
     parker = None
 
     def owner_text():
@@ -4925,36 +5024,39 @@ def cmd_run(args):
             else:
                 say("the session that started '%s' (%s) is gone: the job keeps running" % (label, owner_text()))
 
-        if lane.light:
+        def check_cpu():
+            """Lowcpu job: sample its CPU use and keep the busy mark of its holder record up to date."""
+            if parker.child_waits:
+                if guard.reset():
+                    holder_update({'cpu_busy': False, 'cpu_pct': None})
+                return
+            changed = guard.tick()
+            if changed and guard.busy:
+                say("lowcpu job '%s' is using the processor (%d%% of a core over %s): while it does it counts as a "
+                    "heavy job (with heavy_max = 1 no new heavy job starts) and no new lowcpu job starts; label "
+                    "it heavy next time" % (label, guard.pct, fmt_dur(guard.window)))
+            if changed or guard.busy:
+                holder_update({'cpu_busy': guard.busy, 'cpu_pct': guard.pct})
+
+        if lane.name != 'heavy':
             # v4: while the child runs, release the seat when a descendant queues on slot
             job = {'holder': holder, 'token': token, 'seat': seat, 'lock_fd': lock_fd}
             lock_fd = None                   # owned by `job` from now on
-            parker = Parker(st, job)
+            parker = Parker(st, job, lane)
             poll = max(0.05, env_num('SLOT_PARK_POLL', 1.0))
+            if guard is not None:
+                poll = min(poll, guard.every)
             while True:
                 try:
                     rc = proc.wait(timeout=poll)
                     break
                 except subprocess.TimeoutExpired:
                     parker.tick()
+                    if guard is not None:
+                        check_cpu()
                     if watch is not None and orphan is None and watch.check():
                         mark_owner_gone()
             parker.close()
-        elif guard is not None:
-            while True:
-                try:
-                    rc = proc.wait(timeout=min(guard.every, watch.poll) if watch and orphan is None else guard.every)
-                    break
-                except subprocess.TimeoutExpired:
-                    changed = guard.tick()
-                    if changed and guard.busy:
-                        say("lowcpu job '%s' is using the processor (%d%% of a core over %s): no new heavy job "
-                            "starts while it does; label it heavy next time" % (
-                                label, guard.pct, fmt_dur(guard.window)))
-                    if changed or guard.busy:
-                        holder_update({'cpu_busy': guard.busy, 'cpu_pct': guard.pct})
-                    if watch is not None and orphan is None and watch.check():
-                        mark_owner_gone()
         elif watch is not None:
             while True:
                 try:
@@ -4991,7 +5093,8 @@ def cmd_run(args):
                 'cmd': shlex.join(cmd)[:200],
                 'weight': weight, 'urgent': urgent, 'lane': lane.name, 'overrun': overrun,
                 'v': SLOT_VERSION, 'uses': uses, 'uses_src': uses_src, 'seat': first_seat,
-                'light_parent': park[2] if park else None,
+                'light_parent': park[2] if park and park[3] == 'light' else None,
+                'lowcpu_parent': park[2] if park and park[3] == 'lowcpu' else None,
                 'started_past_foreign': meta.get('started_past_foreign'),
                 'seat_at': round(meta['seat_at'], 3) if meta.get('seat_at') else None,
                 'foreign_wait_s': meta.get('foreign_wait_s'), 'load_wait_s': meta.get('load_wait_s'),
@@ -5007,15 +5110,14 @@ def cmd_run(args):
                 'lock_wait_s': round(jl.wait_s, 3) if jl else None}
             rec.update(owner_fields())
             if lane.light:
-                rec.update({'light_seat': first_seat, 'light_max': meta.get('light_max'),
-                            'gate_wait_s': meta.get('gate_wait_s', 0.0),
-                            'seat_released': bool(parker and parker.released_n),
-                            'released_n': parker.released_n if parker else 0,
-                            'parked_s': round(parked_s, 3)})
+                rec.update({'light_seat': first_seat, 'light_max': meta.get('light_max')})
             if guard is not None:
                 rec.update({'lowcpu_seat': first_seat, 'lowcpu_max': meta.get('lowcpu_max'),
-                            'gate_wait_s': meta.get('gate_wait_s', 0.0),
                             'cpu_busy': guard.ever, 'busy_s': round(guard.busy_s, 3)})
+            if parker is not None:
+                rec.update({'gate_wait_s': meta.get('gate_wait_s', 0.0),
+                            'seat_released': bool(parker.released_n), 'released_n': parker.released_n,
+                            'parked_s': round(parked_s, 3)})
             if lane.name == 'heavy':
                 try:
                     partners = heavy_partners(st, token, os.getpid(), started_at, ended_at)
@@ -5103,7 +5205,8 @@ def holder_view(lane, seat, h, now):
                      'uses_src': h.get('uses_src') or ('v2' if 'uses' not in h else None),
                      'seat': seat.n, 'overdue': bool(flagged)})
     elif lane.name == 'lowcpu':
-        view.update({'seat': seat.n, 'overdue': bool(flagged), 'cpu_busy': bool(h.get('cpu_busy')),
+        view.update({'seat': seat.n if seat is not None else None, 'overdue': bool(flagged),
+                     'parked_s': h.get('parked_s') or 0, 'cpu_busy': bool(h.get('cpu_busy')),
                      'cpu_pct': h.get('cpu_pct')})
     else:
         view.update({'seat': seat.n if seat is not None else None,
@@ -5124,10 +5227,24 @@ def queue_view(lane, queue, now):
         if lane.name == 'heavy':
             q.update({'uses': t['_uses'], 'uses_src': t.get('uses_src') or ('v2' if t['_v2'] else None),
                       'v2_ticket': t['_v2'], 'jumped_urgent': t['_jumped']})
-        elif lane.light:
-            q.update({'resume': t['_resume'], 'old_ticket': t['_old']})
+        else:
+            q['resume'] = t['_resume']
+            if lane.light:
+                q['old_ticket'] = t['_old']
         qout.append(q)
     return qout
+
+
+def parked_view(st, lane, now):
+    """Status entries of the jobs of `lane` that gave their seat up while a child waits on slot."""
+    parked = []
+    for h in parked_in(st, lane):
+        v, _ = holder_view(lane, None, h, now)
+        v.update({'parked_at': h.get('parked_at'), 'parked_for_s': round(
+            now - (h.get('parked_at') or now), 1), 'seat_was': h.get('seat_was'),
+            'parked_by': h.get('parked_by') or []})
+        parked.append(v)
+    return parked
 
 
 def light_status(st, now):
@@ -5150,13 +5267,7 @@ def light_status(st, now):
         else:
             unknown.append(o.seat.n)
     holders.sort(key=lambda v: v.get('started_at') or now)
-    parked = []
-    for h in (read_parked(st) if exists else []):
-        v, _ = holder_view(lane, None, h, now)
-        v.update({'parked_at': h.get('parked_at'), 'parked_for_s': round(
-            now - (h.get('parked_at') or now), 1), 'seat_was': h.get('seat_was'),
-            'parked_by': h.get('parked_by') or []})
-        parked.append(v)
+    parked = parked_view(st, lane, now)
     waiting = None
     if d['queue']:
         head = d['queue'][0]
@@ -5195,7 +5306,8 @@ def lowcpu_status(st, now):
     if d['queue']:
         if d['eligible']:
             cores = cpu_cores()
-            reason = None if env_num('SLOT_LOAD_MAX_SECONDS', 600.0) <= 0 else light_gate_reason(
+            off = d['eligible'][0]['_resume'] or env_num('SLOT_LOAD_MAX_SECONDS', 600.0) <= 0
+            reason = None if off else light_gate_reason(
                 env_num('SLOT_LIGHT_LOAD_MAX', float(cores)), env_num('SLOT_LIGHT_MEM_FREE_PCT', 15.0),
                 set(['load', 'mem']))
             waiting = ('lowcpu lane gated: %s (no seat held)' % reason) if reason else 'head starts at its next poll'
@@ -5203,7 +5315,8 @@ def lowcpu_status(st, now):
             waiting = d['reason'] or 'waiting'
     return {'holder': holders[0] if holders else None, 'holders': holders,
             'queue': queue_view(lane, d['queue'], now), 'lowcpu_max': cap, 'lowcpu_max_src': cap_src,
-            'running': len(d['running']), 'unregistered_seats': unknown, 'waiting': waiting}
+            'running': len(d['running']), 'unregistered_seats': unknown,
+            'parked': parked_view(st, lane, now), 'waiting': waiting}
 
 
 def heavy_status(st, now):
@@ -5442,8 +5555,8 @@ def print_holder(lane, h, data, prefix, name):
         print('        OVERDUE: running %s, over SLOT_OVERDUE_SECONDS=%d (nothing is killed)' % (
             fmt_dur(h['age_s']), env_num('SLOT_OVERDUE_SECONDS', 5400.0, int)))
     if lane == 'lowcpu' and h.get('cpu_busy'):
-        print('        BUSY: %s%% of a core: no new heavy job starts while it lasts (label it heavy next '
-              'time)' % h.get('cpu_pct'))
+        print('        BUSY: %s%% of a core: while it lasts it counts as a heavy job (heavy_max) and no new '
+              'lowcpu job starts (label it heavy next time)' % h.get('cpu_pct'))
     if lane == 'light' and h.get('overrun'):
         print('        LIGHT-OVERRUN: running %s, over SLOT_LIGHT_MAX_SECONDS=%d (nothing is '
               'killed; label it --weight heavy next time)' % (
@@ -5476,7 +5589,7 @@ def print_lane(lane, data, prefix):
             uses = ''
             if lane == 'heavy':
                 uses = ' uses=%s%s' % (q['uses'], ' (v2 ticket)' if q['v2_ticket'] else '')
-            elif lane == 'light':
+            else:
                 uses = (' RESUME' if q.get('resume') else '') + (
                     ' (pre-v4 ticket)' if q.get('old_ticket') else '')
             sess = tag(q.get('session'))
@@ -5488,8 +5601,8 @@ def print_lane(lane, data, prefix):
     if lane == 'lowcpu':
         if data.get('waiting'):
             print('lowcpu waiting: %s' % data['waiting'])
-        print('lowcpu lane: %d running, lowcpu max %d (%s)' % (
-            data['running'], data['lowcpu_max'], data['lowcpu_max_src']))
+        print('lowcpu lane: %d running, lowcpu max %d (%s), %d parked' % (
+            data['running'], data['lowcpu_max'], data['lowcpu_max_src'], len(data['parked'])))
     elif lane == 'heavy':
         if data.get('waiting'):
             print('waiting: %s' % data['waiting'])
@@ -5593,8 +5706,8 @@ def print_readable(data):
     label_w = 46 if width >= 140 else 30
 
     def lane_state(running, cap):
-        if not cap and not running:
-            return c('2', 'off')
+        if not cap:                      # lane off: what still runs there finishes
+            return c('93', 'off, %d finishing' % running) if running else c('2', 'off')
         if running >= cap:
             return c('93', '%d/%d busy' % (running, cap))
         return c('92', '%d/%d free' % (running, cap)) if running == 0 else c('96', '%d/%d' % (running, cap))
@@ -5620,7 +5733,7 @@ def print_readable(data):
             names += ', +%d more' % (len(ss) - 6)
         print(c('93', 'old hooks') + ' · ' + names + ' · ' + c('2', 'restart them to load %s' % sh['newest']))
 
-    # RUNNING: every seated holder, both lanes
+    # RUNNING: every seated holder, all lanes
     rows = []
     for lane, d, code in lanes:
         hs = d.get('holders')
@@ -5636,7 +5749,8 @@ def print_readable(data):
                     marks.append(('checking before it starts' if lane == 'heavy' else 'starting', '2'))
             else:
                 mt = h.get('metrics') or {}
-                if (mt.get('idle_s') or 0) >= env_num('SLOT_IDLE_SECONDS', 300.0):
+                # waiting without CPU use is what the lowcpu lane is for: no idle mark there
+                if lane != 'lowcpu' and (mt.get('idle_s') or 0) >= env_num('SLOT_IDLE_SECONDS', 300.0):
                     marks.append(('idle? no CPU for %s' % short_dur(mt['idle_s']), '93'))
             if h.get('owner_gone'):
                 marks.insert(0, ('session gone', '1;91'))
@@ -5677,9 +5791,9 @@ def print_readable(data):
     else:
         print(c('1', 'RUNNING') + c('2', ' · nothing'))
 
-    for p in lv.get('parked') or []:
-        print('  ' + c('2', 'parked ') + session_cell(p.get('session'), 0) + " '%s' released its light seat "
-              '%s ago while %s waits' % (p['label'], short_dur(p['parked_for_s']),
+    for p in (lv.get('parked') or []) + ((wv or {}).get('parked') or []):
+        print('  ' + c('2', 'parked ') + session_cell(p.get('session'), 0) + " '%s' released its %s seat "
+              '%s ago while %s waits' % (p['label'], p.get('lane') or 'light', short_dur(p['parked_for_s']),
                                           ', '.join("'%s'" % x for x in p.get('parked_by') or []) or 'a child')
               + (' ' + c('1;91', 'session gone') if p.get('owner_gone') else ''))
 
@@ -6096,6 +6210,8 @@ def cmd_log(args):
             tags.append('past-foreign=%s' % (r['started_past_foreign'] or {}).get('pid'))
         if r.get('light_parent'):
             tags.append('freed-light-seat-of=%s' % r.get('light_parent'))
+        if r.get('lowcpu_parent'):
+            tags.append('freed-lowcpu-seat-of=%s' % r.get('lowcpu_parent'))
         if r.get('owner_moved_to'):
             tags.append('session-moved=%s' % r['owner_moved_to'])
         if r.get('owner_kept_by'):

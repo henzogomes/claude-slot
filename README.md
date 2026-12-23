@@ -20,7 +20,7 @@ in one queue per machine:
   memory is healthy.
 - **A lowcpu lane.** Long jobs that mostly wait (real-time runs, device sessions, soak tests that
   sleep), declared with `--weight lowcpu`, get two seats of their own so they do not hold the heavy
-  seat while the processor is idle. A job that turns out to be busy holds the heavy lane back.
+  seat while the processor is idle. A job that turns out to be busy counts as a heavy job.
 - **Shortest job first, with aging.** The heavy queue runs the job with the shortest expected
   run time first (`--est`, else the median of past runs of the same kind). A job that has waited
   10 minutes goes ahead of younger ones, so nothing waits forever.
@@ -176,17 +176,27 @@ slot run --weight lowcpu --label "device session" --est 1800 -- ./device-session
 - **Explicit only.** Nothing moves to this lane on its own. Without the flag a job is heavy, as before.
 - **Seats.** Two, first come first served (`--urgent` goes first), beside the heavy and light lanes.
   A lowcpu job waits, without a seat, while free memory is short or the running heavy job is pushing
-  the machine into swap (the light lane's gate, with the same settings and the same 10-minute limit).
+  the machine into swap (the light lane's gate, with the same settings). It starts anyway once the
+  gate itself has kept it waiting for 10 minutes; time spent waiting for a seat does not count.
 - **What not to put there.** Builds, test suites, typechecks, and anything that starts containers
   (their processor time is spent outside the job's processes, so the guard cannot see it).
 - **The processor guard.** slot measures the processor time of the job's process tree. When it
   averages 150% (one and a half cores) or more over the last 60 seconds, the job is marked
-  `busy: label it heavy` in `slot status`, says so on stderr, and **no new heavy job starts** until it
-  calms down or ends. Nothing is stopped or moved, and a heavy job already running keeps running. The
-  log record gets `cpu_busy: true` and `busy_s`. Change it with `SLOT_LOWCPU_BUSY_PCT` (percent of
-  one core; 0 = off), `SLOT_LOWCPU_WINDOW` and `SLOT_LOWCPU_SAMPLE` (seconds).
+  `busy: label it heavy` in `slot status` and says so on stderr. Until it calms down or ends it
+  **counts as a heavy job**: with the default `heavy_max` of 1 no new heavy job starts, with 2 one can
+  still run beside it. **No new lowcpu job starts** either (`--urgent` included), so a heavy job waits
+  at most for the lowcpu jobs that already run, never for a chain of them. Nothing is stopped or
+  moved, and a heavy job already running keeps running. The log record
+  gets `cpu_busy: true` and `busy_s`. Change it with `SLOT_LOWCPU_BUSY_PCT` (percent of one core; 0 =
+  off), `SLOT_LOWCPU_WINDOW` and `SLOT_LOWCPU_SAMPLE` (seconds).
 - **Limits of the guard.** It does not see processes that detach from the job. On macOS it also
-  misses processes that start and end between two samples (every 5 seconds); Linux counts them.
+  misses processes that start and end between two samples (every 5 seconds). Linux counts those
+  through their parent, but only when the parent waits for them: not when it ignores `SIGCHLD`, for
+  example.
+- **Nested jobs.** A `slot run` inside a lowcpu job runs at once, as in the other lanes. One that lost
+  `SLOT_HELD` (after `env -i`, for example) queues; the lowcpu job then gives its seat up
+  until that child is done, so the two never wait for each other, as in the light lane. The guard
+  does not measure the job in that time.
 - **Kill switch.** `echo 1 > ~/.claude/state/slot/lowcpu_max` leaves one seat; `echo 0 > ...` turns the
   lane off, so new `--weight lowcpu` jobs queue in the heavy lane instead (jobs already queued or
   running in the lane finish there, one at a time). `SLOT_LOWCPU_MAX` does the same for one process
