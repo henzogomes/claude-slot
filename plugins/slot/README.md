@@ -46,7 +46,7 @@ slot works through hooks, so it is active in every session while the plugin is e
 | --- | --- | --- |
 | A session starts | Adds a short block of rules to the session's context: which jobs go through the queue and how. | Disable the plugin |
 | Claude is about to run a Bash command | If it is a heavy job outside the queue, Claude gets a note to use `slot run`. The command still runs. | `SLOT_GUARD=deny` blocks it instead, `SLOT_GUARD=off` says nothing |
-| Claude is about to use a browser tool of an MCP server (`browser_*`) | Takes the `browser` lock for the session, so two sessions do not open the same browser profile. If another session keeps it for 10 minutes, the call is denied and Claude is told who holds it. | `"browser_lock": false` in `~/.config/slot/rules.json` |
+| Claude is about to use a browser tool of an MCP server (`browser_*`, except the Claude in Chrome extension) | Takes the `browser` lock for the session, so two sessions do not open the same browser profile. If another session keeps it for 10 minutes, the call is denied and Claude is told who holds it. | `"browser_lock": false` in `~/.config/slot/rules.json` |
 | Claude closed that browser | Releases the lock. | same |
 
 It also adds the `slot` command to the Bash tool's `PATH`, and keeps the machine from idle sleep while a

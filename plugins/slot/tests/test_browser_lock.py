@@ -23,6 +23,7 @@ for k in list(BASE_ENV):
 NAV = 'mcp__playwright__browser_navigate'
 CLICK = 'mcp__playwright__browser_click'
 CLOSE = 'mcp__playwright__browser_close'
+CHROME = 'mcp__claude-in-chrome__browser_batch'
 
 
 class Hook(unittest.TestCase):
@@ -118,6 +119,28 @@ class Hook(unittest.TestCase):
                 r, out = self.hook(event, tool, self.env(a))
                 self.assertEqual((out, r.stderr), (None, ''), (event, tool))
         self.assertFalse(os.path.exists(os.path.join(self.state, 'locks')))
+
+    def test_claude_in_chrome_takes_no_lock(self):
+        """The extension works in tabs of the Chrome the user has open: there is no profile to clash over,
+        and it has no close tool that would release the lock."""
+        a = self.owner('a')
+        for event in ('PreToolUse', 'PostToolUse'):
+            r, out = self.hook(event, CHROME, self.env(a))
+            self.assertEqual((out, r.stderr), (None, ''), event)
+        self.assertIsNone(self.holder())
+        path, marker = self.fake_slot()                                # and bin/slot is not even loaded
+        r, out = self.hook('PreToolUse', CHROME, self.env(a), slot_arg=path)
+        self.assertEqual((out, r.stderr, os.path.exists(marker)), (None, '', False))
+        missing = os.path.join(self.base, 'no-slot')
+        self.write_rules({'browser_lock': True})                       # a failure to load it is no news either
+        r, out = self.hook('PreToolUse', CHROME, self.env(a), slot_arg=missing)
+        self.assertEqual((out, r.stderr), (None, ''))
+
+    def test_claude_in_chrome_takes_the_lock_when_the_rules_name_it(self):
+        a = self.owner('a')
+        self.write_rules({'browser_lock': {'tools': ['^mcp__claude-in-chrome__']}})
+        self.hook('PreToolUse', CHROME, self.env(a))
+        self.assertEqual(self.holder()['owner_pid'], a.pid)
 
     def test_bad_input_passes_silently(self):
         for raw in ('', 'not json', '[]', '{"tool_name": 3}', '{"hook_event_name": "Stop"}'):
@@ -409,9 +432,10 @@ class Rules(unittest.TestCase):
         self.assertTrue(d['enabled'])
         self.assertEqual((d['lock'], d['max_wait'], d['close'], d['max_hold']),
                          ('browser', 600.0, (r'__browser_close$',), None))
-        hooks = [NAV, CLICK, CLOSE, 'mcp__plugin_x_devtools__browser_take_screenshot']
+        hooks = [NAV, CLICK, CLOSE, 'mcp__plugin_x_devtools__browser_take_screenshot',
+                 'mcp__my-claude-in-chrome__browser_click', 'mcp__claude-in-chrome-2__browser_click']
         others = ['mcp__github__create_issue', 'browser_navigate', 'mcp__browser__navigate', 'Bash',
-                  'mcp____browser_x', 'mcp__x__browser_']
+                  'mcp____browser_x', 'mcp__x__browser_', CHROME, 'mcp__claude-in-chrome__navigate']
         for t in hooks:
             self.assertTrue(any(__import__('re').search(p, t) for p in d['tools']), t)
         for t in others:

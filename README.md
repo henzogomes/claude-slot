@@ -255,6 +255,7 @@ plugin prevents that with a PreToolUse and a PostToolUse hook on MCP tools, with
 | tool call | what the hook does |
 | --- | --- |
 | any MCP tool that is not a browser tool | Nothing (it leaves at once, with no output). |
+| a tool of the Claude in Chrome extension (`mcp__claude-in-chrome__...`) | Nothing: it works in tabs of the Chrome you have open, so there is no profile to clash over. |
 | a browser tool, before it runs | `slot lock acquire browser` for the session, waiting up to 10 minutes. The first call takes the lock and Claude gets a note to call the close tool when done; later calls renew the lease at once and say nothing. |
 | a browser tool, lock still held by another session after 10 minutes | The call is **denied**, with the holder (session, label, how long it has held it) as the reason. Claude can do other work and try again later. |
 | the close tool, after it succeeded | `slot lock release browser` for the session. |
@@ -294,7 +295,7 @@ or turns the hook off:
 ```json
 {
   "browser_lock": {
-    "tools": ["^mcp__.+__browser_[A-Za-z0-9_]+$", "^mcp__chrome-devtools__"],
+    "tools": ["^mcp__(?!claude-in-chrome__).+__browser_[A-Za-z0-9_]+$", "^mcp__chrome-devtools__"],
     "close": ["__browser_close$", "__close_page$"],
     "lock": "browser",
     "max_wait": 600,
@@ -305,14 +306,14 @@ or turns the hook off:
 
 | key | default | meaning |
 | --- | --- | --- |
-| `tools` | `["^mcp__.+__browser_[A-Za-z0-9_]+$"]` | Regular expressions searched in the tool name: a tool that matches any of them is a browser tool. |
+| `tools` | `["^mcp__(?!claude-in-chrome__).+__browser_[A-Za-z0-9_]+$"]` | Regular expressions searched in the tool name: a tool that matches any of them is a browser tool. |
 | `close` | `["__browser_close$"]` | Which browser tools release the lock (after they succeed). |
 | `lock` | `"browser"` | The lock's name. Use one name per browser profile that sessions share. |
 | `max_wait` | `600` | Seconds a browser call waits for the lock before it is denied (0-600; the hook's own timeout is 660). |
 | `max_hold` | `7200` (or `SLOT_LOCK_MAX_HOLD`) | The lease's maximum hold in seconds (60-86400), counted from the last browser call: an idle timeout (see above). |
 
 **One lock for every browser server, by default.** The default pattern matches the `browser_*` tools
-of *every* MCP server, and they all share the single lock `browser`. That is right when the servers
+of *every* MCP server except the Claude in Chrome extension, and they all share the single lock `browser`. That is right when the servers
 use the same browser profile. Two servers with separate profiles, or a Playwright server started
 with `--isolated` (a fresh profile per session), never clash, yet they are serialised for nothing.
 Split them with `tools` and `lock`: a rules file can only describe one browser lock, so name the

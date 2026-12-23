@@ -4,9 +4,10 @@ browser, so two sessions never open the same browser profile at once.
 
 Claude Code sends the hook input as JSON on stdin (`hook_event_name`, `tool_name`, `session_id`,
 `cwd`). The hook sees every MCP tool call; a tool that is not a browser tool leaves with no output.
-The fast path: a tool name without `__browser_` while the rules file has no `browser_lock` key
-leaves before bin/slot is even loaded (the default patterns cannot match it). Otherwise bin/slot's
-rules decide. For a browser tool (by default an MCP tool named `mcp__<server>__browser_<action>`):
+The fast path: a tool name without `__browser_`, or one of the Claude in Chrome extension, while the
+rules file has no `browser_lock` key leaves before bin/slot is even loaded (the default patterns cannot
+match it). Otherwise bin/slot's rules decide. For a browser tool (by default an MCP tool named
+`mcp__<server>__browser_<action>`, but not the Claude in Chrome extension's):
 
   PreToolUse, any browser tool but the close tool
       `slot lock acquire browser --max-wait 600` for the calling session (--max-hold from the
@@ -39,8 +40,9 @@ import sys
 import time
 import types
 
-# Used only when bin/slot itself cannot be loaded, to decide whether a failure is worth a warning.
-LOOKS_LIKE_BROWSER = re.compile(r'__browser_')
+# What the default patterns could match: for the fast path, and to decide whether a failure to load
+# bin/slot is worth a warning.
+LOOKS_LIKE_BROWSER = re.compile(r'^mcp__(?!claude-in-chrome__).*__browser_')
 LOOKS_LIKE_CLOSE = re.compile(r'__browser_close$')
 
 
@@ -197,7 +199,7 @@ def main(argv, ctx):
     if event not in ('PreToolUse', 'PostToolUse') or not isinstance(tool, str) or not tool.startswith('mcp__'):
         return None
     ctx.update(event=event, tool=tool)
-    if '__browser_' not in tool and rules_have_browser_lock() is False:
+    if not LOOKS_LIKE_BROWSER.search(tool) and rules_have_browser_lock() is False:
         return None                                  # the default patterns cannot match: skip bin/slot
     path = argv[1] if len(argv) > 1 else os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'slot')
