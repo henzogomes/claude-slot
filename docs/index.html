@@ -409,7 +409,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
 <section class="slide cover" aria-label="Título" data-en-aria="Title">
   <div class="floor" aria-hidden="true"><i></i></div>
   <div>
-    <span class="vchip rise" id="vchip">slot v0.4.0</span>
+    <span class="vchip rise" id="vchip">slot v0.4.1</span>
     <h1 class="rise" data-en="Many agents, one laptop">Muitos agentes, um notebook</h1>
     <p class="lede rise" style="--i:1" data-en="&lt;b&gt;slot&lt;/b&gt; is a job queue for Claude Code: agents work in parallel, while tests, builds and pushes wait their turn."><b>slot</b> é uma fila de jobs para o Claude Code: os agentes trabalham em paralelo, e testes, builds e pushes esperam a vez.</p>
     <p class="src rise" style="--i:2">Henzo Gomes · <a class="srclink" href="https://github.com/henzogomes/claude-slot" target="_blank" rel="noopener">github.com/henzogomes/claude-slot</a></p>
@@ -627,7 +627,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
 <script>
 // slot's current release: read live from the repo so the deck never shows a stale number;
 // offline or on any error it keeps the version this deck was last published with
-let SLOT_VER = '0.4.0';
+let SLOT_VER = '0.4.1';
 fetch('https://raw.githubusercontent.com/henzogomes/claude-slot/main/plugins/slot/.claude-plugin/plugin.json', {cache: 'no-store'})
   .then(r => r.ok ? r.json() : null)
   .then(j => {
