@@ -6,7 +6,7 @@ test runs, typechecks, builds and pushes whose git hooks run them.
 **Presentation:** [henzogomes.github.io/claude-slot](https://henzogomes.github.io/claude-slot/), a short tour in
 English and Portuguese with a live simulation of the queue.
 
-![slot status: one heavy job and two light jobs running, three heavy jobs and one light job waiting, and the recently finished jobs](docs/slot-status.png)
+![slot status with made-up jobs: one heavy, two light and two lowcpu jobs running, two heavy jobs and one light job waiting, and the recently finished jobs](docs/slot-status.png)
 
 When several Claude Code sessions (and their sub-agents) share one machine, they tend to start
 test suites and pushes at the same time. Four suites at once can push the load average past 40,
@@ -46,26 +46,23 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
    - Python 3.9 or newer as `python3`: `python3 --version`.
    - macOS or Linux. Windows is not supported (slot exits 70 there without running anything).
 
-2. **Add the marketplace.** In Claude Code:
+2. **Install the plugin.** One command adds the marketplace and installs slot. From a shell
+   (Claude Code 2.1.292 or later):
 
    ```
-   /plugin marketplace add henzogomes/claude-slot
+   claude plugin install slot --marketplace henzogomes/claude-slot
    ```
 
-   or from a shell:
+   or in Claude Code:
 
    ```
-   claude plugin marketplace add henzogomes/claude-slot
+   /plugin install slot --marketplace henzogomes/claude-slot
    ```
 
-   The repository is public, so no GitHub account or key is needed. The full URL
-   `https://github.com/henzogomes/claude-slot.git` works too.
+   The repository is public, so no GitHub account or key is needed.
 
-3. **Install the plugin.**
-
-   ```
-   /plugin install slot@claude-slot
-   ```
+   On an older Claude Code, use two commands: `/plugin marketplace add henzogomes/claude-slot`, then
+   `/plugin install slot@claude-slot`.
 
    Then restart the session, or run `/reload-plugins`.
 
@@ -74,7 +71,7 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
    **Marketplaces**, select `claude-slot` and turn on auto-update. Fixes then arrive on their own
    (a session picks them up after a restart or `/reload-plugins`).
 
-4. **Verify.**
+3. **Verify.**
    - Ask Claude to run `slot --help` with the Bash tool: it prints the full documentation.
    - `/slot:doctor` prints which `slot` runs, whether a rules file is present, and the machine
      probes slot relies on (memory, swap, process table, keep-awake).
@@ -82,11 +79,11 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
      in its context.
    - `/slot:status` shows the queue (empty on a fresh machine).
 
-5. **Don't copy the rules into your `CLAUDE.md`.** The startup hook gives every session slot's
-   rules (the block checked in step 4), so there is nothing to add. If your `CLAUDE.md` already has
+4. **Don't copy the rules into your `CLAUDE.md`.** The startup hook gives every session slot's
+   rules (the block checked in step 3), so there is nothing to add. If your `CLAUDE.md` already has
    a section about an older `slot`, shorten it to a pointer or remove it, so the two never disagree.
 
-6. **Optional settings.**
+5. **Optional settings.**
    - A [rules file](#rules-file) for team- or machine-specific rules (which repositories start
      containers, extra light-lane kinds, commands to refuse).
    - The [guard mode](#the-guard) `SLOT_GUARD` (`warn`, `deny` or `off`).
@@ -98,7 +95,7 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
      the wait between looks is 1-2 times that for the first three places and 2-5 times further
      back; an invalid value or one at or below 0 means the default).
 
-7. **Updating.** With auto-update on (step 3), there is nothing to do. By hand: run
+6. **Updating.** With auto-update on (step 2), there is nothing to do. By hand: run
    `/plugin marketplace update claude-slot`, then `/plugin` to update the installed plugin, and
    restart the session. A new version only appears when the plugin's version number changes.
    Sessions that were already open keep running the old version until they are restarted (the
@@ -111,12 +108,12 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
    command itself asks for no restarts. A session that ran `/reload-plugins` instead of restarting
    may still be listed there.
 
-8. **Uninstalling.** `/plugin uninstall slot@claude-slot` (and, if you like,
+7. **Uninstalling.** `/plugin uninstall slot@claude-slot` (and, if you like,
    `/plugin marketplace remove claude-slot`). The queue state and job log in
    `~/.claude/state/slot/` are kept, so a reinstall picks up the history. To remove them by hand,
    make sure no `slot run` is waiting or running (`slot status`), then delete that folder.
 
-9. **Troubleshooting.**
+8. **Troubleshooting.**
    - *Marketplace add fails* (permission denied, repository not found): check that your GitHub
      account can open the repository in a browser, then test `ssh -T git@github.com` (or
      `gh auth status` for HTTPS). A key behind a host alias needs the alias in the URL.
