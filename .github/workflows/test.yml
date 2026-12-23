@@ -60,9 +60,33 @@ jobs:
           cp -r "$GITHUB_WORKSPACE" /home/tester/src && chown -R tester /home/tester/src
           su tester -c 'cd /home/tester/src && python3 -m py_compile plugins/slot/bin/slot plugins/slot/scripts/guard plugins/slot/scripts/session-context plugins/slot/scripts/probe-report plugins/slot/scripts/browser-lock && SLOT_TEST_TMPDIR=/home/tester/slot-tests plugins/slot/tests/run-slot-tests.sh'
 
+  changes:
+    # Did this push to main touch anything outside docs/? When in doubt, yes.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          code=true
+          if files="$(git diff --name-only "$BEFORE" HEAD)" && [ -n "$files" ] &&
+             ! printf '%s\n' "$files" | grep -qv '^docs/'; then
+            code=false
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   macos:
-    # macOS minutes are expensive: main branch pushes and manual runs only
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    # macOS runners are scarce and expensive: manual runs, and main branch pushes that change more than docs/
+    needs: changes
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.code != 'false'))
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
