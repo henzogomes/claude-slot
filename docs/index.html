@@ -94,8 +94,33 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 /* 42 */
 .huge{font-family:"Sofia Sans Condensed",sans-serif;font-weight:800;font-size:clamp(110px,15vw,210px);line-height:.85;color:var(--red);letter-spacing:-.04em;font-variant-numeric:tabular-nums}
 .hugecap{font-weight:600;margin:6px 0 20px}
-.wait{display:flex;flex-wrap:wrap;gap:7px;min-height:60px;align-content:flex-end;margin-bottom:10px}
-.wait i,.core i{width:16px;height:16px;border-radius:50%;background:var(--ink);display:block}
+/* every process is a blob with a face: angry while it waits, busy on a core, happy with slot */
+.wait{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(11,minmax(0,62px));justify-content:space-between;justify-items:center;gap:5px 16px;padding:46px 8px 14px;align-content:end}
+.wait i{color:var(--ink);width:min(100%,46px)}
+.wait i:first-of-type{grid-column:2}
+.wait i:nth-of-type(10){grid-column:1}
+.wait i,.core i{display:block}
+.blob{display:block;width:100%;height:auto;overflow:visible}
+.blob .b{fill:currentColor;transition:fill .25s}.blob .e,.blob .m2{fill:var(--bg)}.blob .p{fill:currentColor}
+.blob .l{stroke:currentColor;stroke-width:5;transition:stroke .25s}.blob .m{fill:none;stroke:var(--bg);stroke-width:2.8;stroke-linecap:round}
+.wait i.talks{color:var(--red);z-index:1}.wait i.talks .blob{animation:hop42 .42s ease-in-out infinite alternate}
+@keyframes hop42{to{transform:translateY(-5px) scale(1.08)}}
+.blob .o{fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.blob .m{stroke-linejoin:round}
+.blob .acc{fill:var(--red)}.blob .handle{fill:none;stroke:var(--red);stroke-width:2}.talks .acc{fill:var(--ink)}.talks .handle{stroke:var(--ink)}
+.zz{font:800 11px "Sofia Sans Condensed",sans-serif;fill:currentColor;animation:zz42 2.4s steps(14) infinite}.zz.b2{font-size:8px;animation-delay:-1.2s}@keyframes zz42{0%{opacity:0;transform:translate(-3px,5px)}40%{opacity:1}100%{opacity:0;transform:translate(4px,-6px)}}
+.tear{fill:#3f8fd6;animation:tear42 1.3s steps(12) infinite}.tear.b2{animation-delay:-.6s}@keyframes tear42{0%{opacity:0;transform:translateY(-2px)}25%{opacity:1}100%{opacity:0;transform:translateY(11px)}}
+.steam{animation:steam42 1s steps(10) infinite}.steam.b2{animation-delay:-.5s}@keyframes steam42{0%{opacity:0;transform:translateY(3px)}40%{opacity:1}100%{opacity:0;transform:translateY(-6px)}}
+.look{animation:look42 3s steps(1) infinite}@keyframes look42{0%,60%{transform:none}61%,100%{transform:translateX(-3.4px)}}
+.spin{transform-box:fill-box;transform-origin:center;animation:spin42 1.6s steps(16) infinite}@keyframes spin42{to{transform:rotate(360deg)}}
+.sip{animation:sip42 1.8s steps(8) infinite alternate}@keyframes sip42{to{transform:translateY(-2.5px)}}
+#cpu.calm .wait *,.slide:not(.on) .wait *{animation-play-state:paused}
+.blob .happy{display:none}#cpu.calm .blob .happy{display:inline}#cpu.calm .blob .busy{display:none}
+.say{position:absolute;pointer-events:none;left:0;white-space:nowrap;background:#fff;color:#141413;border:2px solid #141413;border-radius:16px;padding:5px 13px 6px;font:800 21px/1.15 "Sofia Sans Condensed",sans-serif;z-index:2;transform-origin:var(--x) 125%;animation:pop42 .32s cubic-bezier(.3,1.6,.5,1)}
+.say::after{content:"";position:absolute;left:calc(var(--x) - 6px);bottom:-7px;width:11px;height:11px;background:#fff;border:solid #141413;border-width:0 2px 2px 0;transform:skewX(18deg) rotate(45deg)}
+@keyframes pop42{from{opacity:0;transform:scale(.4)}}
+#cpu.calm .say{display:none}
+.mini{display:inline-block;width:1.35em;vertical-align:-.3em;margin-right:.15em}.mini.w{color:var(--ink)}.mini.g{color:var(--cool)}
+@media(max-width:640px){.wait{gap:4px;padding-left:0;padding-right:0}.wait i{width:100%}.say{font-size:18px}}
 .wait i{opacity:0;transform:scale(.2);transition:opacity .3s,transform .3s;transition-delay:calc(900ms + var(--i)*45ms)}
 .go .wait i{opacity:1;transform:none}
 .cores{display:grid;grid-template-columns:repeat(11,minmax(0,62px));justify-content:space-between;gap:16px;padding:8px}
@@ -103,7 +128,7 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 .core::before,.core::after{content:"";position:absolute;pointer-events:none}
 .core::before{left:18%;right:18%;top:-8px;bottom:-8px;background:repeating-linear-gradient(90deg,currentColor 0 2px,transparent 2px 7px) top/100% 5px no-repeat,repeating-linear-gradient(90deg,currentColor 0 2px,transparent 2px 7px) bottom/100% 5px no-repeat}
 .core::after{top:18%;bottom:18%;left:-8px;right:-8px;background:repeating-linear-gradient(0deg,currentColor 0 2px,transparent 2px 7px) left/5px 100% no-repeat,repeating-linear-gradient(0deg,currentColor 0 2px,transparent 2px 7px) right/5px 100% no-repeat}
-.core i{background:var(--red);transform:translateY(-70px);opacity:0;transition:transform .5s cubic-bezier(.3,1.5,.6,1),opacity .2s;transition-delay:calc(var(--i)*60ms)}
+.core i{width:80%;color:var(--red);transform:translateY(-70px);opacity:0;transition:transform .5s cubic-bezier(.3,1.5,.6,1),opacity .2s;transition-delay:calc(var(--i)*60ms)}
 .go .core i{transform:none;opacity:1}
 .go .core{animation:busy 1.2s ease-in-out 1.4s infinite alternate}
 .vs{cursor:pointer;position:relative;z-index:3;touch-action:manipulation;display:inline-flex;border:1px solid var(--line);border-radius:22px;padding:3px;margin-bottom:18px;background:var(--bg)}
@@ -112,10 +137,10 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 .vs button:focus-visible{outline:2px solid var(--red);outline-offset:2px}
 .pile{display:grid}
 .pile>*{grid-area:1/1}
-.go:not(.calm) .wait i{animation:jit .28s steps(2) infinite alternate;animation-delay:calc(var(--i)*-41ms)}
+.go:not(.calm) .wait i{animation:jit .34s steps(2) infinite alternate;animation-delay:calc(var(--i)*-41ms)}
 .go:not(.calm) .core i{animation:jit .22s steps(2) infinite alternate;animation-delay:calc(var(--i)*-53ms)}
 .go:not(.calm) .core{animation-duration:.45s}
-@keyframes jit{to{translate:2px -2px}}
+@keyframes jit{to{translate:1.5px -1.5px}}
 #cpu.calm .wait i{opacity:0;transform:translateY(-24px) scale(.3);transition-delay:calc(var(--i)*14ms)}
 .sq{display:flex;flex-wrap:wrap;gap:8px;align-content:flex-end;padding-bottom:10px}
 .sq span{border:2px solid var(--ink);border-radius:6px;padding:4px 10px;font-size:14px;font-weight:600;opacity:0;transform:translateX(-24px);transition:opacity .4s,transform .4s;transition-delay:calc(500ms + var(--i)*150ms)}
@@ -134,11 +159,11 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 .sq.walk .arrow{align-self:center;color:var(--mute);font-weight:700;font-style:normal;font-size:20px;margin-top:22px}
 #cpu.drain .core i{opacity:0;transform:scale(.2);transition:opacity .25s,transform .25s;transition-delay:0s}
 #cpu.calm .core{background:var(--cooltint);color:var(--cool);transition:color .4s;animation:work 1.8s ease-in-out infinite;animation-delay:calc(var(--i)*110ms)}
-#cpu.calm .core i{background:var(--cool)}
+#cpu.calm .core i{color:var(--cool)}
 #cpu.calm .core i{animation:workdot 1.8s ease-in-out infinite;animation-delay:calc(var(--i)*110ms)}
 #cpu.calm.drain .core{animation:none}
 @keyframes work{0%,100%{background:var(--cooltint)}50%{background:var(--coolbusy)}}
-@keyframes workdot{0%,100%{scale:1}50%{scale:1.35}}
+@keyframes workdot{0%,100%{scale:1}50%{scale:1.14}}
 @media(prefers-reduced-motion:reduce){#cpu.calm .core,#cpu.calm .core i{animation:none}}
 .legend{display:flex;justify-content:space-between;gap:12px;font-size:14px;color:var(--mute);margin-top:8px}
 @keyframes busy{to{background:var(--busy)}}
@@ -158,8 +183,8 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 .token{position:absolute;left:0;bottom:6px;white-space:nowrap;background:var(--red);color:var(--on);border-radius:8px;padding:8px 14px;font-weight:600;font-size:15px;opacity:0;pointer-events:none}
 .token::before{content:"";position:absolute;left:50%;top:-9px;margin-left:-7px;border:7px solid transparent;border-top:0;border-bottom:9px solid var(--red)}
 @keyframes hop{0%,20%,100%{transform:none;box-shadow:none}8%{transform:translateY(-8px);box-shadow:0 10px 0 -4px var(--tint)}}
-.dots{display:flex;flex-wrap:wrap;gap:6px}
-.dots i{width:16px;height:16px;border-radius:50%;background:var(--ink)}
+.dots{display:flex;flex-wrap:nowrap;gap:4px}
+.dots i{flex:0 1 16px;aspect-ratio:1;border-radius:50%;background:var(--ink)}
 .dots i.r{background:var(--red)}
 .lock{margin-top:22px;border-left:3px solid var(--red);padding-left:14px}
 /* job kinds */
@@ -196,9 +221,10 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 .steps p{margin:0;font-size:15px}
 .steps .path{font-weight:600}
 /* rules viewer */
-.rulebar{display:flex;gap:8px;margin-bottom:10px}
+.rulebar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
 .rulebar button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:20px;background:var(--bg);color:var(--ink);cursor:pointer}
 .rulebar button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.rulepath{margin-left:auto;align-self:center;font-size:14px;color:var(--mute)}
 .rulebar button:focus-visible{outline:2px solid var(--red);outline-offset:2px}
 pre.rules{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;min-height:300px}
 pre.rules .k{color:var(--codek)}pre.rules .v{color:#a6e3a1}pre.rules .p{color:#8f8782}pre.rules .c{color:#8f8782;font-style:italic}
@@ -231,6 +257,8 @@ pre .c{color:#8f8782}pre .k{color:var(--codek)}
 .srclink{color:inherit;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px;overflow-wrap:anywhere}.srclink:hover{text-decoration-color:var(--red)}
 .ctarow{display:flex;flex-wrap:wrap;align-items:center;gap:18px 26px;margin:10px 0 14px}
 .ctarow .ctabtn{margin:0}
+.kwin+.qrcard{width:max-content;margin-top:24px}
+@media(min-width:861px) and (max-width:1360px){.lockterm{font-size:12px}}
 .qrcard{margin:0;background:#fff;border-radius:12px;padding:12px;display:grid;justify-items:center;box-shadow:0 10px 24px -14px #0008;border:1px solid var(--line)}
 .qrcard .qr{width:132px;height:132px;display:block;shape-rendering:crispEdges}
 
@@ -254,7 +282,7 @@ pre .c{color:#8f8782}pre .k{color:var(--codek)}
 dialog.view{border:0;padding:0;background:transparent;max-width:min(1280px,96vw);width:100%;overflow:visible;max-height:none;user-select:none;-webkit-user-select:none}
 dialog.view .titlebar,dialog.view .tabbar{cursor:grab;touch-action:none}
 dialog.view.dragging .titlebar,dialog.view.dragging .tabbar{cursor:grabbing}
-.sim{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#585b70 transparent;margin:0;background:transparent;color:#cdd6f4;padding:clamp(10px,1.4vw,18px) clamp(12px,1.6vw,20px) clamp(14px,2vw,26px);font:500 clamp(9px,1.32vw,17px)/1.5 "JetBrains Mono",ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.sim{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#585b70 transparent;margin:0;background:transparent;color:#cdd6f4;padding:clamp(10px,1.4vw,18px) clamp(12px,1.6vw,20px) clamp(14px,2vw,26px);font:500 clamp(9px,min(1.32vw,1.85vh),17px)/1.5 "JetBrains Mono",ui-monospace,monospace;overflow-x:auto;white-space:pre}
 .sim b{font-weight:700}
 dialog.view .menubar{position:fixed;left:0;right:0;top:0;height:28px;display:flex;justify-content:space-between;align-items:center;padding:0 max(14px,env(safe-area-inset-right,0px)) 0 max(14px,env(safe-area-inset-left,0px));background:rgba(12,14,20,.55);color:#f5f5f7;font:500 13.5px -apple-system,BlinkMacSystemFont,"Instrument Sans",sans-serif;z-index:3;white-space:nowrap;overflow:hidden}
 .mleft,.mright{display:flex;align-items:center;gap:18px}
@@ -294,7 +322,7 @@ dialog.view .cmenu button:hover,dialog.view .cmenu button:focus-visible{backgrou
 .cmenu .lt{background:#94e2d5}.cmenu .hv{background:#f5c2e7}.cmenu .br{background:#f9e2af}
 dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;padding:0 16px;border:1px solid #ffffff66;border-radius:6px;background:#11111bb3;color:#fff;cursor:pointer}
 @media(max-width:860px){.slide{grid-template-columns:minmax(0,1fr);align-content:start}.board{margin:0;border-radius:10px;align-self:auto;padding:28px}h2{max-width:none}}
-@media(max-width:640px){.token{display:none}.flow{padding-bottom:0}.on .st{animation:hop 4s ease-in-out infinite;animation-delay:calc(var(--i)*1s)}.kinds{grid-template-columns:minmax(0,1fr)}.flow{grid-template-columns:minmax(0,1fr);gap:26px}.st:not(.seat)::after{content:"↓";right:auto;left:50%;top:auto;bottom:-25px;transform:translateX(-50%)}.core{height:40px}.wait i,.core i{width:12px;height:12px}}
+@media(max-width:640px){.token{display:none}.flow{padding-bottom:0}.on .st{animation:hop 4s ease-in-out infinite;animation-delay:calc(var(--i)*1s)}.kinds{grid-template-columns:minmax(0,1fr)}.flow{grid-template-columns:minmax(0,1fr);gap:26px}.st:not(.seat)::after{content:"↓";right:auto;left:50%;top:auto;bottom:-25px;transform:translateX(-50%)}.core{height:40px}.cores{gap:5px;padding:8px 0}.core{border-width:1.5px;min-width:0;min-height:0;width:100%}.core::after{display:none}}
 @media(max-width:480px){.nav button{padding:0 12px;min-width:96px}}
 @media(max-width:760px){.minis button span{display:none}.minis button{place-items:center;text-align:center}.count{display:none}}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.28s}
@@ -320,6 +348,9 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
 .cover>.floor+div{grid-area:1/1;position:relative}
 @media(min-width:861px){.cover>.board{grid-area:1/2}}
 @media(max-width:860px){.floor{--cell:80px;--mirror:0%;mask-image:linear-gradient(#000 60%,transparent);margin:calc(-1*(72px + env(safe-area-inset-top,0px))) calc(-1*max(5vw,16px)) calc(-1*clamp(24px,4vw,64px))}}
+/* big screens: the content of each slide and the live queue grow, so the back of the room can read them */
+@media(min-width:2000px) and (min-height:1080px){:root{--z:1.4}.slide:not(.cover)>*,.cover>.floor+div,.cover>.board>*{zoom:var(--z)}
+  dialog.view{max-width:min(1800px,92vw)}.win{height:min(1180px,calc(100svh - 96px))}.sim{font-size:min(1.05vw,1.9vh,26px)}}
 </style>
 
 <div class="peeks"><div class="lang" role="group" aria-label="Idioma" data-en-aria="Language"><button type="button" data-lang="pt" aria-pressed="true">PT</button><button type="button" data-lang="en" aria-pressed="false">EN</button></div><button type="button" class="mode" id="mode" role="switch" aria-checked="false" aria-label="Modo escuro" title="Modo escuro"><span class="knob"></span><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></g></svg><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1z"/></svg></button><button class="peek" id="peek" type="button" title="Mostrar a fila ao vivo (tecla Q)" data-en-title="Show the live queue (Q key)"><i></i><span data-en="See the queue">Ver a fila</span></button></div>
@@ -425,7 +456,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
   </div>
   <div>
     <div class="lane rise" style="--i:2"><h4>Heavy lane <em>1 seat</em></h4><div class="tix"><div class="run">api tests (unit)<small>running · est 4 min</small></div><div class="arrow">←</div><div>push feature/search-filter<small>est 1 min 30</small></div><div>web test suite<small>batch · est 12 min</small></div></div></div>
-    <div class="lane rise" style="--i:3"><h4>Light lane <em>2 seats</em></h4><div class="tix"><div class="run">lint web<small>running</small></div><div class="run">ruff data<small>running</small></div><div class="arrow">←</div><div>typecheck docs<small>est 40 s</small></div></div></div>
+    <div class="lane rise" style="--i:3"><h4>Light lane <em>2 seats</em></h4><div class="tix"><div class="run">lint web<small>running</small></div><div class="run">ruff data<small>running</small></div><div class="arrow">←</div><div>docs unit tests<small>est 40 s</small></div></div></div>
     <p class="src" data-en="Example queue, with made-up jobs.">Fila de exemplo, com jobs inventados.</p>
   </div>
 </section>
@@ -448,16 +479,15 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
     <h2 class="rise" data-en="The team&#x27;s rules live in one file">As regras do time ficam num arquivo</h2>
     <p class="rise" style="--i:1" data-en="The code knows nothing about your project. What belongs to the team lives in &lt;code&gt;~/.config/slot/rules.json&lt;/code&gt;.">O código não sabe nada do seu projeto. O que é do time fica em <code>~/.config/slot/rules.json</code>.</p>
     <ul class="pts">
-      <li class="rise" style="--i:2" data-en="&lt;code&gt;auto_light&lt;/code&gt;: jobs that look heavy, but we measured them and they are short. A &lt;code&gt;git push&lt;/code&gt; is heavy by default, because the hook usually runs tests and typecheck. In the &lt;code&gt;data-pipeline&lt;/code&gt; repo, the hook only runs ruff, black and gitleaks, seconds of work. With the rule, that push goes to the light lane on its own and doesn&#x27;t wait behind a 12-minute suite."><code>auto_light</code>: jobs que parecem heavy, mas a gente mediu e são curtos. Um <code>git push</code> é heavy por padrão, porque o hook costuma rodar testes e typecheck. No repo <code>data-pipeline</code>, o hook só roda ruff, black e gitleaks, segundos de trabalho. Com a regra, esse push vai sozinho para a light lane e não espera atrás de uma suíte de 12 minutos.</li>
-      <li class="rise" style="--i:3" data-en="&lt;code&gt;refuse&lt;/code&gt;: commands we already know will fail. Without the rule, they would wait their turn in the queue, sometimes for minutes, only to break in the first second. With it, slot answers &lt;code&gt;NOT QUEUED&lt;/code&gt; right away, with the message on how to fix it. Example: &lt;code&gt;push.mjs&lt;/code&gt; only takes branch names and always pushes to origin, so it refuses &lt;code&gt;push.mjs origin&lt;/code&gt; itself as soon as it starts."><code>refuse</code>: comandos que a gente já sabe que vão falhar. Sem a regra, eles esperariam a vez na fila, às vezes por minutos, só para quebrar no primeiro segundo. Com ela, o slot responde <code>NOT QUEUED</code> na hora, com a mensagem de como corrigir. Exemplo: o <code>push.mjs</code> só aceita nomes de branch e sempre faz push para o origin, então ele mesmo recusa <code>push.mjs origin</code> assim que começa.</li>
+      <li class="rise" style="--i:2" data-en="&lt;code&gt;auto_light&lt;/code&gt;: jobs that look heavy but are short. A &lt;code&gt;git push&lt;/code&gt; whose hook only runs lint goes to the light lane and does not wait behind a 12-minute suite."><code>auto_light</code>: jobs que parecem heavy, mas são curtos. Um <code>git push</code> cujo hook só roda lint vai para a light lane e não espera atrás de uma suíte de 12 minutos.</li>
+      <li class="rise" style="--i:3" data-en="&lt;code&gt;refuse&lt;/code&gt;: commands that should not run that way. slot answers &lt;code&gt;NOT QUEUED&lt;/code&gt; right away, with your message on how to fix it."><code>refuse</code>: comandos que não devem rodar assim. O slot responde <code>NOT QUEUED</code> na hora, com a sua mensagem de como corrigir.</li>
       <li class="rise" style="--i:4" data-en="&lt;code&gt;/slot:stats&lt;/code&gt; analyses waits by lane, session and kind of job. &lt;code&gt;/slot:doctor&lt;/code&gt; checks the installation."><code>/slot:stats</code> analisa as esperas por lane, sessão e tipo de job. <code>/slot:doctor</code> confere a instalação.</li>
     </ul>
   </div>
   <div class="rise rulebox" style="--i:2">
-  <div class="rulebar"><button type="button" id="ruleEx" aria-pressed="true" data-en="Example">Exemplo</button><button type="button" id="ruleMine" aria-pressed="false" data-en="My rules">As minhas regras</button></div>
+  <div class="rulebar"><button type="button" id="ruleEx" aria-pressed="true" data-en="Example">Exemplo</button><button type="button" id="ruleMine" aria-pressed="false" data-en="My rules">As minhas regras</button><code class="rulepath">~/.config/slot/rules.json</code></div>
   <pre class="rules" id="rulesPre"></pre>
-  <script type="text/plain" id="rulesMine">// ~/.config/slot/rules.json (o meu)
-{
+  <script type="text/plain" id="rulesMine">{
   "uses": {
     "host": ["web-app"],
     "containers": ["api", "data-pipeline"]
@@ -470,8 +500,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
      "message": "push.mjs takes branch names only and always pushes to origin; drop the 'origin' argument (it would refuse at once after waiting in line)"}
   ]
 }</script>
-  <script type="text/plain" id="rulesEx">// ~/.config/slot/rules.json
-{
+  <script type="text/plain" id="rulesEx">{
   "auto_light": [
     {"argv": ["git", "push"],
      "cwd": "my-data-pipeline",
@@ -482,8 +511,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
      "message": "use o pipeline"}
   ]
 }</script>
-  <script type="text/plain" id="rulesEx-en">// ~/.config/slot/rules.json
-{
+  <script type="text/plain" id="rulesEx-en">{
   "auto_light": [
     {"argv": ["git", "push"],
      "cwd": "my-data-pipeline",
@@ -515,7 +543,7 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
     <h2 class="rise" data-en="One browser, many sessions">Um browser, muitas sessões</h2>
     <ul class="pts">
       <li class="rise" style="--i:1" data-en="Sessions and agents share one browser profile. Two at once, and one of them breaks with &lt;code&gt;Browser is already in use&lt;/code&gt;.">Sessões e agentes dividem o mesmo perfil de browser. Dois ao mesmo tempo, e um deles quebra com <code>Browser is already in use</code>.</li>
-      <li class="rise" style="--i:2" data-en="Every browser tool call takes the &lt;code&gt;browser&lt;/code&gt; lock on its own. Whoever comes second waits its turn, up to 10 minutes, instead of failing.">Toda chamada de ferramenta de browser pega o lock <code>browser</code> sozinha. Quem chega depois espera a vez, até 10 minutos, em vez de falhar.</li>
+      <li class="rise" style="--i:2" data-en="Every &lt;code&gt;browser_*&lt;/code&gt; tool of an MCP server, such as Playwright’s, takes the &lt;code&gt;browser&lt;/code&gt; lock on its own. Whoever comes second waits its turn, up to 10 minutes, instead of failing.">Toda ferramenta <code>browser_*</code> de um servidor MCP, como o do Playwright, pega o lock <code>browser</code> sozinha. Quem chega depois espera a vez, até 10 minutos, em vez de falhar.</li>
       <li class="rise" style="--i:3" data-en="Each call renews the lease. Closing the browser releases it. If the session dies, the lock frees itself in about 30 seconds.">Cada chamada renova o lease. Fechar o browser libera. Se a sessão morre, o lock se solta em uns 30 segundos.</li>
       <li class="rise" style="--i:4" data-en="Any other shared thing gets its own lock: &lt;code&gt;slot run --lock &amp;lt;name&amp;gt; -- …&lt;/code&gt; or &lt;code&gt;slot lock acquire &amp;lt;name&amp;gt;&lt;/code&gt;.">Qualquer outra coisa compartilhada ganha seu lock: <code>slot run --lock &lt;nome&gt; -- …</code> ou <code>slot lock acquire &lt;nome&gt;</code>.</li>
     </ul>
@@ -528,11 +556,11 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
     <h2 class="rise" data-en="slot is open source">O slot é open source</h2>
     <div class="facts">
       <div class="rise" style="--i:1"><span class="big" data-en="1 file">1 arquivo</span><small data-en="Python, standard library only">Python, só a biblioteca padrão</small></div>
-      <div class="rise" style="--i:2"><span class="big" id="n307" data-count="370" data-after="ci">370</span><small data-en="tests, about 2 minutes">testes, uns 2 minutos</small></div>
+      <div class="rise" style="--i:2"><span class="big" id="n307" data-count="386" data-after="ci">386</span><small data-en="tests, about 2 minutes">testes, uns 2 minutos</small></div>
       <div class="rise" style="--i:3"><span class="big" data-en="2 systems">2 sistemas</span><small data-en="macOS and Linux">macOS e Linux</small></div>
       <div class="rise" style="--i:4"><span class="big">MIT</span><small>github.com/henzogomes/claude-slot</small></div>
     </div>
-    <div class="ci rise" style="--i:5"><span class="cil" data-en="GitHub Actions, on every push and pull request:">GitHub Actions, a cada push e pull request:</span><ul id="ci"><li><i></i>version</li><li><i></i>linux · py3.10</li><li><i></i>linux · py3.12</li><li><i></i>linux · py3.14</li><li><i></i>linux · py3.15</li><li><i></i>linux · py3.9</li><li><i></i>macOS · py3.12</li></ul></div>
+    <div class="ci rise" style="--i:5"><span class="cil" data-en="GitHub Actions, on every push and pull request (macOS on main only):">GitHub Actions, a cada push e pull request (macOS só na main):</span><ul id="ci"><li><i></i>version</li><li><i></i>linux · py3.10</li><li><i></i>linux · py3.12</li><li><i></i>linux · py3.14</li><li><i></i>linux · py3.15</li><li><i></i>linux · py3.9</li><li><i></i>macOS · py3.12</li></ul></div>
     <ol class="steps">
       <li class="rise" style="--i:6"><h3 data-en="Install">Instalar</h3><pre>/plugin marketplace add henzogomes/claude-slot
 /plugin install slot@claude-slot
@@ -549,13 +577,15 @@ dialog.view button{font:600 14px "Instrument Sans",sans-serif;min-height:40px;pa
     <p class="lede rise" style="--i:1" data-en="slot is free and open source. It installs in Claude Code in a minute, and every new session follows the queue.">O slot é gratuito e open source. Instala no Claude Code em um minuto, e toda sessão nova já segue a fila.</p>
     <div class="ctarow rise" style="--i:2">
       <a class="ctabtn" href="https://github.com/henzogomes/claude-slot" target="_blank" rel="noopener"><span data-en="Get it on GitHub">Pegue no GitHub</span><small>github.com/henzogomes/claude-slot</small></a>
-      <figure class="qrcard"><svg class="qr" role="img" aria-label="QR code: github.com/henzogomes/claude-slot" viewBox="0 0 29 29" preserveAspectRatio="none" version="1.1" xmlns="http://www.w3.org/2000/svg"> <g id="QRcode"> <path style="stroke:#141413" transform="translate(0,0.5)" d="M0,0h1M1,0h1M2,0h1M3,0h1M4,0h1M5,0h1M6,0h1M8,0h1M9,0h1M10,0h1M11,0h1M12,0h1M14,0h1M16,0h1M22,0h1M23,0h1M24,0h1M25,0h1M26,0h1M27,0h1M28,0h1M0,1h1M6,1h1M8,1h1M12,1h1M13,1h1M16,1h1M17,1h1M18,1h1M19,1h1M20,1h1M22,1h1M28,1h1M0,2h1M2,2h1M3,2h1M4,2h1M6,2h1M8,2h1M9,2h1M13,2h1M14,2h1M15,2h1M18,2h1M20,2h1M22,2h1M24,2h1M25,2h1M26,2h1M28,2h1M0,3h1M2,3h1M3,3h1M4,3h1M6,3h1M13,3h1M16,3h1M17,3h1M19,3h1M20,3h1M22,3h1M24,3h1M25,3h1M26,3h1M28,3h1M0,4h1M2,4h1M3,4h1M4,4h1M6,4h1M8,4h1M9,4h1M12,4h1M16,4h1M18,4h1M19,4h1M22,4h1M24,4h1M25,4h1M26,4h1M28,4h1M0,5h1M6,5h1M12,5h1M13,5h1M16,5h1M20,5h1M22,5h1M28,5h1M0,6h1M1,6h1M2,6h1M3,6h1M4,6h1M5,6h1M6,6h1M8,6h1M10,6h1M12,6h1M14,6h1M16,6h1M18,6h1M20,6h1M22,6h1M23,6h1M24,6h1M25,6h1M26,6h1M27,6h1M28,6h1M11,7h1M13,7h1M16,7h1M19,7h1M0,8h1M3,8h1M4,8h1M5,8h1M6,8h1M7,8h1M8,8h1M9,8h1M11,8h1M12,8h1M14,8h1M15,8h1M16,8h1M17,8h1M19,8h1M21,8h1M24,8h1M26,8h1M27,8h1M28,8h1M0,9h1M4,9h1M5,9h1M11,9h1M12,9h1M13,9h1M14,9h1M15,9h1M18,9h1M19,9h1M21,9h1M23,9h1M24,9h1M26,9h1M27,9h1M1,10h1M4,10h1M6,10h1M7,10h1M9,10h1M10,10h1M11,10h1M15,10h1M16,10h1M20,10h1M23,10h1M24,10h1M26,10h1M0,11h1M2,11h1M3,11h1M4,11h1M7,11h1M10,11h1M11,11h1M17,11h1M21,11h1M22,11h1M23,11h1M25,11h1M28,11h1M0,12h1M2,12h1M4,12h1M6,12h1M8,12h1M9,12h1M10,12h1M12,12h1M15,12h1M20,12h1M22,12h1M23,12h1M28,12h1M1,13h1M9,13h1M10,13h1M14,13h1M15,13h1M16,13h1M17,13h1M18,13h1M22,13h1M23,13h1M24,13h1M25,13h1M26,13h1M27,13h1M28,13h1M0,14h1M2,14h1M3,14h1M6,14h1M8,14h1M9,14h1M12,14h1M14,14h1M15,14h1M17,14h1M19,14h1M20,14h1M21,14h1M22,14h1M24,14h1M26,14h1M28,14h1M0,15h1M1,15h1M8,15h1M9,15h1M10,15h1M11,15h1M16,15h1M19,15h1M23,15h1M24,15h1M26,15h1M28,15h1M0,16h1M2,16h1M3,16h1M6,16h1M8,16h1M13,16h1M15,16h1M19,16h1M20,16h1M21,16h1M25,16h1M0,17h1M2,17h1M3,17h1M5,17h1M7,17h1M9,17h1M10,17h1M11,17h1M12,17h1M14,17h1M15,17h1M18,17h1M19,17h1M24,17h1M26,17h1M27,17h1M0,18h1M1,18h1M2,18h1M4,18h1M6,18h1M7,18h1M10,18h1M11,18h1M13,18h1M15,18h1M16,18h1M17,18h1M19,18h1M24,18h1M25,18h1M28,18h1M0,19h1M1,19h1M3,19h1M5,19h1M7,19h1M9,19h1M10,19h1M11,19h1M12,19h1M13,19h1M14,19h1M16,19h1M19,19h1M22,19h1M25,19h1M26,19h1M0,20h1M1,20h1M2,20h1M3,20h1M4,20h1M6,20h1M7,20h1M13,20h1M16,20h1M17,20h1M20,20h1M21,20h1M22,20h1M23,20h1M24,20h1M25,20h1M26,20h1M27,20h1M8,21h1M9,21h1M12,21h1M13,21h1M14,21h1M15,21h1M18,21h1M20,21h1M24,21h1M25,21h1M0,22h1M1,22h1M2,22h1M3,22h1M4,22h1M5,22h1M6,22h1M8,22h1M12,22h1M13,22h1M15,22h1M16,22h1M17,22h1M19,22h1M20,22h1M22,22h1M24,22h1M25,22h1M0,23h1M6,23h1M8,23h1M10,23h1M13,23h1M15,23h1M16,23h1M17,23h1M19,23h1M20,23h1M24,23h1M27,23h1M28,23h1M0,24h1M2,24h1M3,24h1M4,24h1M6,24h1M8,24h1M10,24h1M11,24h1M12,24h1M13,24h1M15,24h1M16,24h1M19,24h1M20,24h1M21,24h1M22,24h1M23,24h1M24,24h1M25,24h1M27,24h1M0,25h1M2,25h1M3,25h1M4,25h1M6,25h1M8,25h1M9,25h1M10,25h1M11,25h1M13,25h1M14,25h1M15,25h1M16,25h1M21,25h1M28,25h1M0,26h1M2,26h1M3,26h1M4,26h1M6,26h1M9,26h1M10,26h1M15,26h1M17,26h1M18,26h1M20,26h1M21,26h1M23,26h1M24,26h1M26,26h1M27,26h1M28,26h1M0,27h1M6,27h1M9,27h1M10,27h1M11,27h1M12,27h1M13,27h1M15,27h1M22,27h1M23,27h1M25,27h1M26,27h1M28,27h1M0,28h1M1,28h1M2,28h1M3,28h1M4,28h1M5,28h1M6,28h1M8,28h1M9,28h1M10,28h1M11,28h1M13,28h1M18,28h1M19,28h1M20,28h1M22,28h1M24,28h1"/> </g> </svg></figure>
     </div>
     <p class="ctanote rise" style="--i:3" data-en="Stars, issues and pull requests are welcome.">Stars, issues e pull requests são bem-vindos.</p>
   </div>
+  <div>
   <div class="rise kwin" style="--i:3"><div class="titlebar"><span class="lights"><i class="l r"></i><i class="l y"></i><i class="l g"></i></span><span class="wtitle">claude</span></div><div class="tabbar"><span class="ktab">claude</span><span class="kplus">+</span></div><pre class="lockterm"><span class="d">&gt;</span> /plugin marketplace add henzogomes/claude-slot
 <span class="d">&gt;</span> /plugin install slot@claude-slot
 <span class="d">&gt;</span> /reload-plugins</pre></div>
+  <figure class="qrcard rise" style="--i:4"><svg class="qr" role="img" aria-label="QR code: github.com/henzogomes/claude-slot" viewBox="0 0 29 29" preserveAspectRatio="none" version="1.1" xmlns="http://www.w3.org/2000/svg"> <g id="QRcode"> <path style="stroke:#141413" transform="translate(0,0.5)" d="M0,0h1M1,0h1M2,0h1M3,0h1M4,0h1M5,0h1M6,0h1M8,0h1M9,0h1M10,0h1M11,0h1M12,0h1M14,0h1M16,0h1M22,0h1M23,0h1M24,0h1M25,0h1M26,0h1M27,0h1M28,0h1M0,1h1M6,1h1M8,1h1M12,1h1M13,1h1M16,1h1M17,1h1M18,1h1M19,1h1M20,1h1M22,1h1M28,1h1M0,2h1M2,2h1M3,2h1M4,2h1M6,2h1M8,2h1M9,2h1M13,2h1M14,2h1M15,2h1M18,2h1M20,2h1M22,2h1M24,2h1M25,2h1M26,2h1M28,2h1M0,3h1M2,3h1M3,3h1M4,3h1M6,3h1M13,3h1M16,3h1M17,3h1M19,3h1M20,3h1M22,3h1M24,3h1M25,3h1M26,3h1M28,3h1M0,4h1M2,4h1M3,4h1M4,4h1M6,4h1M8,4h1M9,4h1M12,4h1M16,4h1M18,4h1M19,4h1M22,4h1M24,4h1M25,4h1M26,4h1M28,4h1M0,5h1M6,5h1M12,5h1M13,5h1M16,5h1M20,5h1M22,5h1M28,5h1M0,6h1M1,6h1M2,6h1M3,6h1M4,6h1M5,6h1M6,6h1M8,6h1M10,6h1M12,6h1M14,6h1M16,6h1M18,6h1M20,6h1M22,6h1M23,6h1M24,6h1M25,6h1M26,6h1M27,6h1M28,6h1M11,7h1M13,7h1M16,7h1M19,7h1M0,8h1M3,8h1M4,8h1M5,8h1M6,8h1M7,8h1M8,8h1M9,8h1M11,8h1M12,8h1M14,8h1M15,8h1M16,8h1M17,8h1M19,8h1M21,8h1M24,8h1M26,8h1M27,8h1M28,8h1M0,9h1M4,9h1M5,9h1M11,9h1M12,9h1M13,9h1M14,9h1M15,9h1M18,9h1M19,9h1M21,9h1M23,9h1M24,9h1M26,9h1M27,9h1M1,10h1M4,10h1M6,10h1M7,10h1M9,10h1M10,10h1M11,10h1M15,10h1M16,10h1M20,10h1M23,10h1M24,10h1M26,10h1M0,11h1M2,11h1M3,11h1M4,11h1M7,11h1M10,11h1M11,11h1M17,11h1M21,11h1M22,11h1M23,11h1M25,11h1M28,11h1M0,12h1M2,12h1M4,12h1M6,12h1M8,12h1M9,12h1M10,12h1M12,12h1M15,12h1M20,12h1M22,12h1M23,12h1M28,12h1M1,13h1M9,13h1M10,13h1M14,13h1M15,13h1M16,13h1M17,13h1M18,13h1M22,13h1M23,13h1M24,13h1M25,13h1M26,13h1M27,13h1M28,13h1M0,14h1M2,14h1M3,14h1M6,14h1M8,14h1M9,14h1M12,14h1M14,14h1M15,14h1M17,14h1M19,14h1M20,14h1M21,14h1M22,14h1M24,14h1M26,14h1M28,14h1M0,15h1M1,15h1M8,15h1M9,15h1M10,15h1M11,15h1M16,15h1M19,15h1M23,15h1M24,15h1M26,15h1M28,15h1M0,16h1M2,16h1M3,16h1M6,16h1M8,16h1M13,16h1M15,16h1M19,16h1M20,16h1M21,16h1M25,16h1M0,17h1M2,17h1M3,17h1M5,17h1M7,17h1M9,17h1M10,17h1M11,17h1M12,17h1M14,17h1M15,17h1M18,17h1M19,17h1M24,17h1M26,17h1M27,17h1M0,18h1M1,18h1M2,18h1M4,18h1M6,18h1M7,18h1M10,18h1M11,18h1M13,18h1M15,18h1M16,18h1M17,18h1M19,18h1M24,18h1M25,18h1M28,18h1M0,19h1M1,19h1M3,19h1M5,19h1M7,19h1M9,19h1M10,19h1M11,19h1M12,19h1M13,19h1M14,19h1M16,19h1M19,19h1M22,19h1M25,19h1M26,19h1M0,20h1M1,20h1M2,20h1M3,20h1M4,20h1M6,20h1M7,20h1M13,20h1M16,20h1M17,20h1M20,20h1M21,20h1M22,20h1M23,20h1M24,20h1M25,20h1M26,20h1M27,20h1M8,21h1M9,21h1M12,21h1M13,21h1M14,21h1M15,21h1M18,21h1M20,21h1M24,21h1M25,21h1M0,22h1M1,22h1M2,22h1M3,22h1M4,22h1M5,22h1M6,22h1M8,22h1M12,22h1M13,22h1M15,22h1M16,22h1M17,22h1M19,22h1M20,22h1M22,22h1M24,22h1M25,22h1M0,23h1M6,23h1M8,23h1M10,23h1M13,23h1M15,23h1M16,23h1M17,23h1M19,23h1M20,23h1M24,23h1M27,23h1M28,23h1M0,24h1M2,24h1M3,24h1M4,24h1M6,24h1M8,24h1M10,24h1M11,24h1M12,24h1M13,24h1M15,24h1M16,24h1M19,24h1M20,24h1M21,24h1M22,24h1M23,24h1M24,24h1M25,24h1M27,24h1M0,25h1M2,25h1M3,25h1M4,25h1M6,25h1M8,25h1M9,25h1M10,25h1M11,25h1M13,25h1M14,25h1M15,25h1M16,25h1M21,25h1M28,25h1M0,26h1M2,26h1M3,26h1M4,26h1M6,26h1M9,26h1M10,26h1M15,26h1M17,26h1M18,26h1M20,26h1M21,26h1M23,26h1M24,26h1M26,26h1M27,26h1M28,26h1M0,27h1M6,27h1M9,27h1M10,27h1M11,27h1M12,27h1M13,27h1M15,27h1M22,27h1M23,27h1M25,27h1M26,27h1M28,27h1M0,28h1M1,28h1M2,28h1M3,28h1M4,28h1M5,28h1M6,28h1M8,28h1M9,28h1M10,28h1M11,28h1M13,28h1M18,28h1M19,28h1M20,28h1M22,28h1M24,28h1"/> </g> </svg></figure>
+  </div>
 </section>
 
 </main>
@@ -750,6 +780,7 @@ function makeSim(el) {
 {
   document.documentElement.lang = 'pt-BR';
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const Z = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--z')) || 1;
   // language: the page is written in Portuguese and switches to English at load unless the viewer
   // picked Portuguese before (kept in localStorage); T() picks the text set from code
   let lang = 'pt', savedLang = null;
@@ -757,8 +788,6 @@ function makeSim(el) {
   const T = (pt, en) => lang === 'en' ? en : pt;
 
   // 42 slide: 31 waiting processes, 11 running on the cores
-  document.getElementById('wait').innerHTML = Array.from({length: 31}, (_, i) => `<i style="--i:${i}"></i>`).join('');
-  document.getElementById('cores').innerHTML = Array.from({length: 11}, (_, i) => `<div class="core" style="--i:${i}"><i style="--i:${i}"></i></div>`).join('');
 
   // title board: a live queue, one heavy job at a time
   const jobs = [['api tests (unit)', '4 min'], ['push feature/search-filter', '1 min 30'], ['web test suite', '12 min'], ['typecheck docs', '40 s'], ['build web', '3 min'], ['push fix/login-timeout', '1 min'], ['data tests', '6 min']];
@@ -785,7 +814,7 @@ function makeSim(el) {
       if (next) { next.classList.add('run'); next.insertAdjacentHTML('afterbegin', '<span class="fill"></span>'); }
       tks.insertAdjacentHTML('beforeend', ticket(jobs[(head + 3) % jobs.length], false, true));
       relabelTk();
-      rest.forEach(t => { const dy = before.get(t) - t.getBoundingClientRect().top; if (dy) t.animate([{transform: `translateY(${dy}px)`}, {transform: 'none'}], {duration: 520, easing: 'cubic-bezier(.3,.8,.3,1)'}); });
+      rest.forEach(t => { const dy = (before.get(t) - t.getBoundingClientRect().top) / Z(); if (dy) t.animate([{transform: `translateY(${dy}px)`}, {transform: 'none'}], {duration: 520, easing: 'cubic-bezier(.3,.8,.3,1)'}); });
     }, 450);
   }, 3250);
 
@@ -809,21 +838,207 @@ function makeSim(el) {
   };
   const countUp = el => countTo(el, 0, +el.dataset.count);
 
-  // 42 picture: replays every few seconds while its slide is shown
+  // ===== BLOB LINES (slide 2, "Sem slot") =====
+  // One line per balloon: add, remove or edit a row, nothing else needs to change. Keep each text up to about 30 characters.
+  //   mood   who says it: sleepy, crying, furious, bored, old, zombie, hot, dizzy, coffee, vip or shocked. No mood: an angry blob.
+  //   often  comes back about every 10 balloons, instead of once per round.
+  const BLOB_LINES = [
+    // angry
+    {pt: 'Tá todo mundo esperando aqui!', en: 'We’re waiting here!'},
+    {pt: 'Cadê a minha CPU?',             en: 'Where’s my CPU?'},
+    {pt: 'Eu cheguei primeiro!',          en: 'I was here first!'},
+    {pt: 'Ei, sem furar fila!',           en: 'Hey, no cutting in line!'},
+    {pt: 'Abre mais um núcleo!',          en: 'Open another core!'},
+    {pt: 'Não empurra!',                  en: 'Stop pushing!'},
+    {pt: 'Vou reclamar no GitHub!',       en: 'I’m opening an issue!'},
+    {pt: 'Era pra ser rapidinho!',        en: 'This was supposed to be quick!'},
+    {pt: 'Ninguém sai do lugar!',         en: 'Nobody is moving!'},
+    {pt: 'Quem deu nice -20 pra ele?',    en: 'Who gave that one nice -20?'},
+    {pt: 'Esse aí furou com sudo!',       en: 'That one cut in with sudo!'},
+    {pt: 'Só vim rodar um grep!',         en: 'I only came to run a grep!'},
+    {pt: 'Dou timeout em 30 segundos!',   en: 'I time out in 30 seconds!'},
+    {pt: 'Cadê o slot nessas horas?',     en: 'Where’s slot when you need it?',   often: true},
+    {pt: 'Era só ter usado o slot!',      en: 'Should’ve used slot!',             often: true},
+    // sleepy
+    {pt: 'Já é a minha vez?',             en: 'Is it my turn yet?',               mood: 'sleepy'},
+    {pt: 'Vou dormir aqui mesmo!',        en: 'I’m sleeping here tonight!',       mood: 'sleepy'},
+    {pt: 'Me acorda na minha vez!',       en: 'Wake me when it’s my turn!',       mood: 'sleepy'},
+    {pt: 'Só mais cinco minutinhos...',   en: 'Just five more minutes...',        mood: 'sleepy'},
+    {pt: 'Zzz... hã? Andou?',             en: 'Zzz... huh? Did it move?',         mood: 'sleepy'},
+    // crying
+    {pt: 'Só preciso de 1 segundinho!',   en: 'I just need one second!',          mood: 'crying'},
+    {pt: 'Meu push vai dar timeout!',     en: 'My push will time out!',           mood: 'crying'},
+    {pt: 'Eu só queria rodar um teste!',  en: 'I just wanted to run a test!',     mood: 'crying'},
+    {pt: 'Eu sou só um lint!',            en: 'I’m just a lint!',                 mood: 'crying'},
+    {pt: 'Ninguém liga pra mim!',         en: 'Nobody cares about me!',           mood: 'crying'},
+    // furious
+    {pt: 'Quem organizou isso?',          en: 'Who organized this?',              mood: 'furious'},
+    {pt: 'Quero falar com o kernel!',     en: 'Let me talk to the kernel!',       mood: 'furious'},
+    {pt: 'Isso é um absurdo!',            en: 'This is outrageous!',              mood: 'furious'},
+    {pt: 'Alguém mata esse processo!',    en: 'Somebody kill that process!',      mood: 'furious'},
+    {pt: 'Quem aprovou esse PR?',         en: 'Who approved this PR?',            mood: 'furious'},
+    // bored
+    {pt: 'Essa fila não anda!',           en: 'This line isn’t moving!',          mood: 'bored'},
+    {pt: 'De novo esse build?',           en: 'That build again?',                mood: 'bored'},
+    {pt: 'Vai demorar muito?',            en: 'Will this take long?',             mood: 'bored'},
+    {pt: 'Vou pedir uma pizza!',          en: 'I’m ordering a pizza!',            mood: 'bored'},
+    {pt: 'npm install? De novo?',         en: 'npm install? Again?',              mood: 'bored'},
+    // old
+    {pt: 'Tô aqui desde o commit!',       en: 'I’ve been here since the commit!', mood: 'old'},
+    {pt: 'Alguém tem uma senha?',         en: 'Do we take a number?',             mood: 'old'},
+    {pt: 'Eu até trouxe uma cadeira!',    en: 'I even brought a chair!',          mood: 'old'},
+    {pt: 'Tem fila preferencial?',        en: 'Is there a priority line?',        mood: 'old'},
+    {pt: 'Tá pior que fila de banco!',    en: 'This is worse than the DMV!',      mood: 'old'},
+    // zombie
+    {pt: 'Já virei processo zumbi!',      en: 'I’m a zombie process now!',        mood: 'zombie'},
+    {pt: 'Cérebro... digo, CPU!',         en: 'Brains... I mean, CPU!',           mood: 'zombie'},
+    {pt: 'Meu pai esqueceu de mim!',      en: 'My parent forgot about me!',       mood: 'zombie'},
+    {pt: 'Morri e continuo na fila!',     en: 'I died and I’m still in line!',    mood: 'zombie'},
+    {pt: 'kill -9 não me pega mais!',     en: 'kill -9 won’t work on me!',        mood: 'zombie'},
+    // hot
+    {pt: 'Tá calor aqui, né?',            en: 'Is it hot in here?',               mood: 'hot'},
+    {pt: 'Olha a ventoinha gritando!',    en: 'Listen to that fan!',              mood: 'hot'},
+    {pt: 'Liga o ar, por favor!',         en: 'Turn on the AC, please!',          mood: 'hot'},
+    {pt: 'Dá pra fritar um ovo aqui!',    en: 'You could fry an egg here!',       mood: 'hot'},
+    {pt: 'Tô derretendo!',                en: 'I’m melting!',                     mood: 'hot'},
+    // dizzy
+    {pt: 'Me mandaram pro swap!',         en: 'They sent me to swap!',            mood: 'dizzy'},
+    {pt: 'Alô? Tem alguém aí?',           en: 'Hello? Anybody there?',            mood: 'dizzy'},
+    {pt: 'Essa é a fila do build?',       en: 'Is this the build line?',          mood: 'dizzy'},
+    {pt: 'Onde é que eu tô?',             en: 'Where am I?',                      mood: 'dizzy'},
+    {pt: 'Tá tudo rodando, menos eu!',    en: 'Everything’s running but me!',     mood: 'dizzy'},
+    // coffee
+    {pt: 'Meu café já esfriou!',          en: 'My coffee went cold!',             mood: 'coffee'},
+    {pt: 'Guarda o meu lugar?',           en: 'Can you save my spot?',            mood: 'coffee'},
+    {pt: 'Minha daily é em 5 minutos!',   en: 'My standup is in 5 minutes!',      mood: 'coffee'},
+    {pt: 'Já é o meu quinto café!',       en: 'This is my fifth coffee!',         mood: 'coffee'},
+    {pt: 'Quem quer café?',               en: 'Anyone want coffee?',              mood: 'coffee'},
+    // vip
+    {pt: 'Só 11 núcleos? Sério?',         en: 'Only 11 cores? Really?',           mood: 'vip'},
+    {pt: 'Cadê o gerente?',               en: 'Where’s the manager?',             mood: 'vip'},
+    {pt: 'Eu tenho prioridade!',          en: 'I have priority!',                 mood: 'vip'},
+    {pt: 'Na minha máquina funciona!',    en: 'It works on my machine!',          mood: 'vip'},
+    {pt: 'Você sabe quem eu sou?',        en: 'Do you know who I am?',            mood: 'vip'},
+    // shocked
+    {pt: 'Que fila enorme!',              en: 'This line is so long!',            mood: 'shocked'},
+    {pt: 'Quem chamou tanta gente?',      en: 'Who invited everyone?',            mood: 'shocked'},
+    {pt: 'Chama o SRE!',                  en: 'Call the SRE!',                    mood: 'shocked'},
+    {pt: 'Acabou a memória!',             en: 'We’re out of memory!',             mood: 'shocked'},
+    {pt: 'Quatro suítes de uma vez?!',    en: 'Four test suites at once?!',       mood: 'shocked'},
+  ];
+
+  // 42 picture: 11 blobs run, 31 wait and complain. It plays once each time the slide or "Sem slot" is opened.
+  const SHAPES = ['M20 4C30 3 37 11 36 21C36 31 31 37 20 37C9 37 4 31 4 21C4 11 10 5 20 4Z', 'M20 5C28 5 32 12 34 20C36 28 38 36 30 36.5C24 37 16 37 10 36.5C2 36 4 28 6 20C8 12 12 5 20 5Z', 'M21 3C30 4 33 12 34 22C35 32 30 37 20 37C10 37 5 32 6 22C7 12 12 2 21 3Z'];
+  const EYES = '<circle class="e" cx="13.5" cy="19.5" r="4.6"/><circle class="e" cx="26.5" cy="19.5" r="4.6"/><circle class="p" cx="14.6" cy="20.6" r="2"/><circle class="p" cx="25.4" cy="20.6" r="2"/>';
+  const angry = i => `<svg class="blob" viewBox="0 0 40 40" aria-hidden="true"><path class="b" d="${SHAPES[i * 7 % 3]}"/>${EYES}<path class="l" d="M7.5 13L19 18M32.5 13L21 18"/>${i * 5 % 4 === 1 ? '<ellipse class="m2" cx="20" cy="30.5" rx="4.6" ry="3.4"/>' : '<path class="m" d="M14 31.5Q20 26.5 26 31.5"/>'}</svg>`;
+  const worker = i => `<svg class="blob" viewBox="0 0 40 40" aria-hidden="true"><path class="b" d="${SHAPES[i % 3]}"/>${EYES}<path class="m busy" d="M15 30H25"/><path class="m happy" d="M13 27.5Q20 34 27 27.5"/></svg>`;
+  const mini = (html, c) => `<span class="mini ${c}">${html}</span>`;
+  // the other faces of the queue: [shape, drawing]. How many of each stand in line is in CROWD.
+  const eyes = (dy = 0, r = 4.6, q = 2, c = '') => `<circle class="e" cx="13.5" cy="19.5" r="${r}"/><circle class="e" cx="26.5" cy="19.5" r="${r}"/><g class="${c}"><circle class="p" cx="${c ? 15.2 : 13.5}" cy="${19.5 + dy}" r="${q}"/><circle class="p" cx="${c ? 28.2 : 26.5}" cy="${19.5 + dy}" r="${q}"/></g>`;
+  const swirl = x => `<path class="m spin" style="stroke-width:1.9" d="M${x} 19c1.2-1.2 2.6.6 1.4 2c-1.6 1.8-4.6.4-4.4-2.2c.2-3 4-4.4 6.2-2.4c2.4 2.2 1.8 6-.8 7.6"/>`;
+  const FACES = {
+    sleepy: [1, '<path class="m" d="M9.5 20Q13.5 23.5 17.5 20M22.5 20Q26.5 23.5 30.5 20"/><ellipse class="e" cx="20" cy="29.5" rx="2.6" ry="3"/><text class="zz" x="32" y="7">Z</text><text class="zz b2" x="29" y="10">z</text>'],
+    crying: [0, eyes(1.4) + '<path class="m" style="stroke-width:2.2" d="M8.5 14.5L16 11.5M31.5 14.5L24 11.5"/><path class="m" d="M14.5 32Q20 27 25.5 32"/><path class="tear" d="M11.5 24q-2.4 4 0 5q2.4-1 0-5z"/><path class="tear b2" d="M28.5 24q-2.4 4 0 5q2.4-1 0-5z"/>'],
+    furious: [0, eyes(1.1, 4.6, 1.5) + '<path class="l" d="M7.5 13L19 18M32.5 13L21 18"/><path class="e" d="M12 27.5H28Q28 35 20 35Q12 35 12 27.5Z"/><path class="p" d="M14 30.2H26V31.8H14z"/><path class="o steam" d="M10 1q-3-2 0-4t0-4"/><path class="o steam b2" d="M30 1q3-2 0-4t0-4"/>'],
+    bored: [2, eyes(1.4, 4.6, 2, 'look') + '<path class="b" d="M8 14H18.6V18.6H8zM21.4 14H32V18.6H21.4z"/><path class="m" d="M14 30H25"/>'],
+    old: [0, eyes(.6) + '<path class="m" style="stroke-width:3.4" d="M8.5 13.5Q13 10.5 17.5 13.5M22.5 13.5Q27 10.5 31.5 13.5"/><path class="e" d="M9 26Q20 22 31 26Q31 40 20 44Q9 40 9 26Z"/><path class="o" d="M16.5 29.5H23.5"/>'],
+    zombie: [2, '<circle class="e" cx="13.5" cy="19" r="5.4"/><circle class="p" cx="13.5" cy="19" r="1.4"/><path class="m" d="M23.5 16.5L29.5 22.5M29.5 16.5L23.5 22.5"/><path class="m" style="stroke-width:2" d="M12.5 30.5H27.5M15.5 28.5V32.5M20 28.5V32.5M24.5 28.5V32.5"/>'],
+    hot: [1, eyes() + '<path class="m" d="M13.5 28.5H26.5"/><path class="acc" d="M17 29.5H24V33Q20.5 37 17 33Z"/><path class="tear" d="M7 9q-2.8 4.6 0 6q2.8-1.4 0-6z"/><path class="tear b2" d="M34 10q-2.8 4.6 0 6q2.8-1.4 0-6z"/>'],
+    dizzy: [0, swirl(13) + swirl(26) + '<path class="m" d="M12 31q2.7-3.4 5.4 0t5.4 0t5.4 0"/>'],
+    coffee: [2, eyes(0, 5.6, 1.3) + '<path class="m" d="M16 30Q19 32 22 30"/><g class="sip"><path class="acc" style="stroke:var(--bg);stroke-width:1.8" d="M25 27H37V34Q37 38 33 38H29Q25 38 25 34Z"/><path class="handle" d="M37 29.5q4.4.6 0 5"/></g>'],
+    vip: [1, '<path class="e" d="M6.5 15.5H33.5V18Q33 25 27 25Q22 25 21 19H19Q18 25 13 25Q7 25 6.5 18Z"/><path class="o" style="stroke-width:1.8" d="M10 20L13 17M24 20L27 17"/><path class="m" d="M15 30.5Q22 32.5 26 28.5"/>'],
+    shocked: [0, eyes(0, 6, 1.5) + '<ellipse class="e" cx="20" cy="31" rx="3.4" ry="4.4"/>']
+  };
+  const CROWD = {angry: 18, sleepy: 2, crying: 1, furious: 1, bored: 2, old: 1, zombie: 1, hot: 1, dizzy: 1, coffee: 1, vip: 1, shocked: 1};   // 31 in total
+  const face = (mood, i) => FACES[mood] ? `<svg class="blob" viewBox="0 0 40 40" aria-hidden="true"><path class="b" d="${SHAPES[FACES[mood][0]]}"/>${FACES[mood][1]}</svg>` : angry(i);
+  const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const MIDDLE = [4, 14, 25];                                      // the middle column: always angry, so every other face stands clearly on one side
+  const fillWait = () => {
+    const line = shuffle(Object.entries(CROWD).flatMap(([m, n]) => Array(n).fill(m)));
+    MIDDLE.forEach(k => { if (line[k] !== 'angry') { const j = line.findIndex((m, x) => m === 'angry' && !MIDDLE.includes(x)); [line[k], line[j]] = [line[j], line[k]]; } });
+    document.getElementById('wait').innerHTML = line.map((m, i) => `<i data-mood="${m}" style="--i:${i}">${face(m, i)}</i>`).join('');
+  };
+  fillWait();
+  document.getElementById('cores').innerHTML = Array.from({length: 11}, (_, i) => `<div class="core" style="--i:${i}"><i style="--i:${i}">${worker(i)}</i></div>`).join('');
   const cpu = document.getElementById('cpu');
   const n42 = document.getElementById('n42');
   n42.dataset.count = 42;
-  let cpuTimer = null;
   const vsOff = document.getElementById('vsOff'), vsOn = document.getElementById('vsOn');
   const cap42 = document.getElementById('cap42'), lg1 = document.getElementById('lg1'), lg2 = document.getElementById('lg2');
   const play42 = () => {
+    fillWait();
     cpu.classList.add('reset'); cpu.classList.remove('go', 'calm'); void cpu.offsetWidth; cpu.classList.remove('reset');
     requestAnimationFrame(() => { cpu.classList.add('go'); countUp(n42); });
   };
-  // "Sem slot": the 42 replays every few seconds; "Com slot": one heavy job, the rest wait in the queue
+  // the waiting blobs complain, two at a time (one where it is narrow): a balloon over a blob of the front row
+  const waitBox = document.getElementById('wait');
+  // a shuffled deck: every line is used once before any comes back; the "often" ones cut in about every 10 balloons
+  let sayTimer = null, sayBag = [], sayLast = [], sayCount = 0;
+  const OFTEN = BLOB_LINES.map((_, i) => i).filter(i => BLOB_LINES[i].often);
+  const moodOf = n => BLOB_LINES[n].mood || 'angry';
+  const sayText = n => T(BLOB_LINES[n].pt, BLOB_LINES[n].en);
+  const any = a => a[Math.floor(Math.random() * a.length)];
+  const nextSay = side => {
+    const here = new Set(crowd(side).map(e => e.dataset.mood));     // who stands on this side
+    if (OFTEN.length && sayCount++ % 10 === 5) return OFTEN[Math.floor(sayCount / 10) % OFTEN.length];
+    const on = [...waitBox.querySelectorAll('.say')].map(b => +b.dataset.n);
+    const free = i => here.has(moodOf(i)) && !on.includes(i) && (moodOf(i) === 'angry' || !on.some(o => moodOf(o) === moodOf(i)));   // one sleepy blob at a time, and so on
+    let k = sayBag.findIndex(free);
+    if (k < 0) {   // new round: the lines heard most recently go last
+      const again = shuffle(BLOB_LINES.map((_, i) => i).filter(i => !BLOB_LINES[i].often && !sayBag.includes(i)));
+      sayBag.push(...again.filter(i => !sayLast.includes(i)), ...again.filter(i => sayLast.includes(i)));
+      k = Math.max(0, sayBag.findIndex(free));
+    }
+    const n = sayBag.splice(k, 1)[0];
+    sayLast = [...sayLast, n].slice(-20);
+    return n;
+  };
+  const hush = () => { clearTimeout(sayTimer); waitBox.querySelectorAll('.say').forEach(b => b.remove()); waitBox.querySelectorAll('.talks').forEach(b => b.classList.remove('talks')); };
+  const narrow = () => waitBox.clientWidth < 500;
+  // with two balloons, each one stays in its own half, so they never touch
+  const placeSay = b => {
+    const z = Z(), W = waitBox.getBoundingClientRect(), r = b.blob.getBoundingClientRect(), w = b.offsetWidth ? parseFloat(getComputedStyle(b).width) : 0;
+    const x = (r.left + r.width / 2 - W.left) / z, full = W.width / z, half = full / 2, one = narrow();
+    const lo = !one && b.dataset.side === '1' ? half + 4 : 0, hi = !one && b.dataset.side === '0' ? half - 4 : full;
+    const left = Math.max(lo, Math.min(hi - w, x - w / 2));
+    b.style.left = left + 'px'; b.style.bottom = (W.bottom - r.top) / z + 7 + 'px'; b.style.setProperty('--x', Math.max(16, Math.min(w - 20, x - left - 2)) + 'px');
+  };
+  // any blob can talk, from where it stands: its balloon goes over the crowd. With two balloons, one is said on each half.
+  const crowd = side => {
+    const blobs = [...waitBox.querySelectorAll('i')];
+    if (narrow()) return blobs;
+    return blobs.filter((_, k) => { const col = k < 9 ? k + 1 : (k - 9) % 11; return side ? col > 5 : col < 5; });
+  };
+  const replaceSay = () => {                                       // after a resize: back over their blobs, and only one where it is narrow
+    if (narrow()) waitBox.querySelectorAll('.say[data-side="1"]').forEach(b => { if (waitBox.querySelectorAll('.say').length > 1) { b.blob.classList.remove('talks'); b.remove(); } });
+    waitBox.querySelectorAll('.say').forEach(placeSay);
+  };
+  const speak = side => {
+    const old = waitBox.querySelector(`.say[data-side="${side}"]`), was = old && old.blob;
+    if (old) { was.classList.remove('talks'); old.remove(); }
+    const n = nextSay(side), all = crowd(side), fits = all.filter(e => e.dataset.mood === moodOf(n));
+    const b = document.createElement('div');
+    b.className = 'say'; b.dataset.side = side; b.dataset.n = n; b.dataset.mood = moodOf(n); b.textContent = sayText(n); b.setAttribute('aria-hidden', 'true');
+    b.blob = any(fits.filter(e => e !== was)) || fits[0] || any(all);
+    b.blob.classList.add('talks'); waitBox.append(b); placeSay(b);
+  };
+  const complain = () => {
+    hush();
+    const one = narrow();
+    if (still) { speak(0); if (!one) speak(1); return; }
+    let side = 0;
+    const next = () => {
+      if (!cpu.closest('.slide').classList.contains('on')) { hush(); return; }
+      speak(side); if (!one) side = 1 - side;
+      sayTimer = setTimeout(next, one ? 3500 : 2250);
+    };
+    sayTimer = setTimeout(next, 2300);
+  };
+  // "Sem slot": 42 processes on 11 cores; "Com slot": one heavy job, the rest wait in the queue
   const vsText = on => {
     cap42.innerHTML = on ? T('como o <code>slot status</code> mostra: <b>heavy 1/1 busy</b>, um job heavy por vez', 'as <code>slot status</code> shows it: <b>heavy 1/1 busy</b>, one heavy job at a time') : T('processos querendo CPU ao mesmo tempo', 'processes wanting the CPU at the same time');
-    lg1.textContent = on ? T('● = um processo do job que roda · os outros esperam no slot, não na CPU', '● = one process of the running job · the others wait in slot, not on the CPU') : T('● = um processo · 31 esperando', '● = one process · 31 waiting');
+    lg1.innerHTML = on ? mini(worker(0), 'g') + T('= um processo do job que roda · os outros esperam no slot', '= one process of the running job · the others wait in slot') : mini(angry(0), 'w') + T('= um processo · 31 esperando', '= one process · 31 waiting');
+    waitBox.querySelectorAll('.say').forEach(b => { b.textContent = sayText(b.dataset.n); placeSay(b); });
     if (on && sq.classList.contains('walk')) relabel();
     lg2.textContent = on ? T('11 núcleos, todos para um job', '11 cores, all for one job') : T('11 núcleos, 11 rodando', '11 cores, 11 running');
   };
@@ -838,12 +1053,13 @@ function makeSim(el) {
     sq.querySelectorAll('.zone>b').forEach(b => { b.textContent = b.parentElement.classList.contains('run-z') ? T('na CPU', 'on the CPU') : T('esperando no slot', 'waiting in slot'); });
     sq.querySelectorAll('span').forEach(sp => { sp.querySelector('small').textContent = lbl(sp.className); });
   };
+  // on a big screen the slides are zoomed (--z), so distances measured on screen are divided by it
   const flip = (els, mutate) => {
     const before = new Map(els().map(e => [e, e.getBoundingClientRect()]));
     mutate();
     els().forEach(e => {
       const a = before.get(e), b = e.getBoundingClientRect();
-      if (a) e.animate([{transform: `translate(${a.left - b.left}px,${a.top - b.top}px)`}, {transform: 'none'}], {duration: 650, easing: 'cubic-bezier(.3,.8,.3,1)'});
+      if (a) e.animate([{transform: `translate(${(a.left - b.left) / Z()}px,${(a.top - b.top) / Z()}px)`}, {transform: 'none'}], {duration: 650, easing: 'cubic-bezier(.3,.8,.3,1)'});
       else e.animate([{transform: 'translateX(80px)', opacity: 0}, {transform: 'none', opacity: 1}], {duration: 650, easing: 'ease-out'});
     });
   };
@@ -878,11 +1094,11 @@ function makeSim(el) {
   };
   const walkStop = () => { clearInterval(walkTimer); walkTimer = null; cpu.classList.remove('drain'); sq.classList.remove('walk'); sq.innerHTML = sqStart; };
   const setVs = on => {
-    clearInterval(cpuTimer);
     if (!on) walkStop();
     vsOff.setAttribute('aria-pressed', !on); vsOn.setAttribute('aria-pressed', on);
     vsText(on);
     if (on) {
+      hush();
       cpu.classList.add('go', 'calm');
       n42._run = (n42._run || 0) + 1;
       n42.textContent = '1/1';
@@ -890,8 +1106,7 @@ function makeSim(el) {
       walkStart();
       return;
     }
-    play42();
-    if (!still) cpuTimer = setInterval(() => { if (cpu.closest('.slide').classList.contains('on')) play42(); else clearInterval(cpuTimer); }, 7000);
+    play42(); complain();
   };
   const loop42 = () => setVs(false);
   // Pointer: a press anywhere in the pill picks the half under the pointer (some engines, e.g. Firefox/Zen,
@@ -912,7 +1127,7 @@ function makeSim(el) {
   let ciTimers = [];
   const runCI = () => {
     ciTimers.forEach(clearTimeout); ciTimers = [];
-    if (still) { ciItems.forEach(li => li.classList.add('ok')); n307.textContent = 370; return; }
+    if (still) { ciItems.forEach(li => li.classList.add('ok')); n307.textContent = 386; return; }
     ciItems.forEach(li => li.classList.remove('ok'));
     n307.textContent = 0;
     const at = [700, 1150, 1450, 1700, 2000, 2450, 3200];
@@ -926,9 +1141,9 @@ function makeSim(el) {
   const pad = (x, n) => (x + ' '.repeat(n)).slice(0, n);
   const lockFrame = (holder, hFor, waiter, wFor) => {
     const head = waiter ? '<b class="h">LOCKS</b> · 1 held · 1 waiting' : '<b class="h">LOCKS</b> · 1 held';
-    const L = [head, '<span class="d">  lock     session      holder / waiting        for  expires</span>'];
-    L.push('  <span class="h">browser</span>  <span class="s">' + pad('[' + holder + ']', 12) + '</span> ' + pad("lease 'browser tools'", 23) + ' ' + hFor.padStart(4) + '    1h59m');
-    if (waiter) L.push('           <span class="s">' + pad('[' + waiter + ']', 12) + '</span> <span class="w">' + pad("#1 lease 'browser tools'", 23) + '</span> ' + wFor.padStart(4) + '         <span class="w">waiting</span>');
+    const L = [head, '<span class="d">  lock     session      holder / waiting           for  expires</span>'];
+    L.push('  <span class="h">browser</span>  <span class="s">' + pad('[' + holder + ']', 12) + '</span> ' + pad("lease 'browser tools'", 25) + ' ' + hFor.padStart(4) + '  1h59m');
+    if (waiter) L.push('           <span class="s">' + pad('[' + waiter + ']', 12) + '</span> <span class="w">' + pad("#1 lease 'browser tools'", 25) + '</span> ' + wFor.padStart(4) + '         <span class="w">waiting</span>');
     return L.join('\n');
   };
   const lockFrames = [];
@@ -955,8 +1170,8 @@ function makeSim(el) {
     if (flowAnim) flowAnim.cancel();
     stations.forEach(x => x.classList.remove('here'));
     if (still || getComputedStyle(token).display === 'none') return;
-    const fr = flow.getBoundingClientRect(), tw = token.offsetWidth;
-    const xs = stations.map(st => { const r = st.getBoundingClientRect(); return r.left - fr.left + r.width / 2 - tw / 2; });
+    const fr = flow.getBoundingClientRect(), z = Z(), tw = token.getBoundingClientRect().width / z;
+    const xs = stations.map(st => { const r = st.getBoundingClientRect(); return (r.left - fr.left + r.width / 2) / z - tw / 2; });
     const start = xs[0] - 90;
     const T = 5200, stops = [.14, .34, .56, .78];
     const E = 'cubic-bezier(.45,0,.25,1)';
@@ -980,7 +1195,7 @@ function makeSim(el) {
   let rulesMineShown = false;
   const showRules = mine => {
     rulesMineShown = mine;
-    rulesPre.innerHTML = hl(raw(mine ? 'rulesMine' : (lang === 'en' ? 'rulesEx-en' : 'rulesEx')).replace('(o meu)', lang === 'en' ? '(mine)' : '(o meu)'));
+    rulesPre.innerHTML = hl(raw(mine ? 'rulesMine' : (lang === 'en' ? 'rulesEx-en' : 'rulesEx')));
     document.getElementById('ruleEx').setAttribute('aria-pressed', !mine);
     document.getElementById('ruleMine').setAttribute('aria-pressed', mine);
   };
@@ -1019,6 +1234,7 @@ function makeSim(el) {
     minis.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-current', i === cur));
   };
   const enter = s => {
+    if (s.classList.contains('on')) return;                       // already shown: a small layout shift must not restart it
     s.classList.add('on');
     s.querySelectorAll('[data-count]:not(#n42):not([data-after])').forEach(countUp);
     if (s.contains(typed)) type();
@@ -1027,11 +1243,14 @@ function makeSim(el) {
     if (s.contains(flow)) runFlow();
     if (s.contains(lockterm)) runLocks();
   };
+  // only the current slide stays "on". It waits 0.3 s because a language change can jump away and back, and it checks every
+  // slide, because one left halfway (a slow drag) may still have been the current one when it went out of view
+  const leave = () => setTimeout(() => slides.forEach((s, i) => { if (i !== cur) s.classList.remove('on'); }), 300);
   const io = new IntersectionObserver(es => {
     es.forEach(e => {
       if (e.isIntersecting) { cur = slides.indexOf(e.target); show(); enter(e.target); }
-      else e.target.classList.remove('on');
     });
+    leave();
   }, {root: deck, threshold: 0.6});
   slides.forEach(s => io.observe(s));
 
@@ -1374,10 +1593,11 @@ function makeSim(el) {
   // keep the same slide when the window changes size (fullscreen included)
   let keep = 0, settle = null;
   const snap = () => slides[keep].scrollIntoView({behavior: 'instant', inline: 'start', block: 'nearest'});
-  addEventListener('resize', () => { if (settle === null) keep = cur; clearTimeout(settle); snap(); settle = setTimeout(() => { snap(); settle = null; }, 200); });
+  addEventListener('resize', () => { if (settle === null) keep = cur; clearTimeout(settle); snap(); settle = setTimeout(() => { snap(); settle = null; replaceSay(); }, 200); });
   document.addEventListener('keydown', e => {
-    if (view.open) return;
     const key = e.key.toLowerCase(), plain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat;
+    // Q also closes the queue: in fullscreen, the browser may keep Esc for leaving fullscreen
+    if (view.open) { if (key === 'q' && plain) { e.preventDefault(); shut(); } return; }
     if (key === 'f' && plain) {
       e.preventDefault();
       if (document.fullscreenElement) document.exitFullscreen();
