@@ -95,7 +95,7 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 .huge{font-family:"Sofia Sans Condensed",sans-serif;font-weight:800;font-size:clamp(110px,15vw,210px);line-height:.85;color:var(--red);letter-spacing:-.04em;font-variant-numeric:tabular-nums}
 .hugecap{font-weight:600;margin:6px 0 20px}
 /* every process is a blob with a face: angry while it waits, busy on a core, happy with slot */
-.wait{position:relative;display:grid;grid-template-columns:repeat(11,minmax(0,62px));justify-content:space-between;justify-items:center;gap:5px 16px;padding:46px 8px 14px;align-content:end}
+.wait{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(11,minmax(0,62px));justify-content:space-between;justify-items:center;gap:5px 16px;padding:46px 8px 14px;align-content:end}
 .wait i{color:var(--ink);width:min(100%,46px)}
 .wait i:first-of-type{grid-column:2}
 .wait i:nth-of-type(10){grid-column:1}
@@ -115,7 +115,7 @@ ul.pts li::before{content:"";position:absolute;left:0;top:.62em;width:10px;heigh
 .sip{animation:sip42 1.8s steps(8) infinite alternate}@keyframes sip42{to{transform:translateY(-2.5px)}}
 #cpu.calm .wait *,.slide:not(.on) .wait *{animation-play-state:paused}
 .blob .happy{display:none}#cpu.calm .blob .happy{display:inline}#cpu.calm .blob .busy{display:none}
-.say{position:absolute;left:0;white-space:nowrap;background:#fff;color:#141413;border:2px solid #141413;border-radius:16px;padding:5px 13px 6px;font:800 21px/1.15 "Sofia Sans Condensed",sans-serif;z-index:2;transform-origin:var(--x) 125%;animation:pop42 .32s cubic-bezier(.3,1.6,.5,1)}
+.say{position:absolute;pointer-events:none;left:0;white-space:nowrap;background:#fff;color:#141413;border:2px solid #141413;border-radius:16px;padding:5px 13px 6px;font:800 21px/1.15 "Sofia Sans Condensed",sans-serif;z-index:2;transform-origin:var(--x) 125%;animation:pop42 .32s cubic-bezier(.3,1.6,.5,1)}
 .say::after{content:"";position:absolute;left:calc(var(--x) - 6px);bottom:-7px;width:11px;height:11px;background:#fff;border:solid #141413;border-width:0 2px 2px 0;transform:skewX(18deg) rotate(45deg)}
 @keyframes pop42{from{opacity:0;transform:scale(.4)}}
 #cpu.calm .say{display:none}
@@ -1009,6 +1009,10 @@ function makeSim(el) {
     if (narrow()) return blobs;
     return blobs.filter((_, k) => { const col = k < 9 ? k + 1 : (k - 9) % 11; return side ? col > 5 : col < 5; });
   };
+  const replaceSay = () => {                                       // after a resize: back over their blobs, and only one where it is narrow
+    if (narrow()) waitBox.querySelectorAll('.say[data-side="1"]').forEach(b => { if (waitBox.querySelectorAll('.say').length > 1) { b.blob.classList.remove('talks'); b.remove(); } });
+    waitBox.querySelectorAll('.say').forEach(placeSay);
+  };
   const speak = side => {
     const old = waitBox.querySelector(`.say[data-side="${side}"]`), was = old && old.blob;
     if (old) { was.classList.remove('talks'); old.remove(); }
@@ -1239,11 +1243,14 @@ function makeSim(el) {
     if (s.contains(flow)) runFlow();
     if (s.contains(lockterm)) runLocks();
   };
+  // only the current slide stays "on". It waits 0.3 s because a language change can jump away and back, and it checks every
+  // slide, because one left halfway (a slow drag) may still have been the current one when it went out of view
+  const leave = () => setTimeout(() => slides.forEach((s, i) => { if (i !== cur) s.classList.remove('on'); }), 300);
   const io = new IntersectionObserver(es => {
     es.forEach(e => {
       if (e.isIntersecting) { cur = slides.indexOf(e.target); show(); enter(e.target); }
-      else setTimeout(() => { if (slides[cur] !== e.target) e.target.classList.remove('on'); }, 300);   // a language change can jump away and back
     });
+    leave();
   }, {root: deck, threshold: 0.6});
   slides.forEach(s => io.observe(s));
 
@@ -1586,7 +1593,7 @@ function makeSim(el) {
   // keep the same slide when the window changes size (fullscreen included)
   let keep = 0, settle = null;
   const snap = () => slides[keep].scrollIntoView({behavior: 'instant', inline: 'start', block: 'nearest'});
-  addEventListener('resize', () => { if (settle === null) keep = cur; clearTimeout(settle); snap(); settle = setTimeout(() => { snap(); settle = null; }, 200); });
+  addEventListener('resize', () => { if (settle === null) keep = cur; clearTimeout(settle); snap(); settle = setTimeout(() => { snap(); settle = null; replaceSay(); }, 200); });
   document.addEventListener('keydown', e => {
     const key = e.key.toLowerCase(), plain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat;
     // Q also closes the queue: in fullscreen, the browser may keep Esc for leaving fullscreen
