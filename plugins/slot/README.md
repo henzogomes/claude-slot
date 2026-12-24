@@ -40,7 +40,7 @@ Ask Claude, in any session:
 
 To watch the queue from your own terminal, run `/slot:install-cli` once, then `slot status` there (or
 `~/.claude/bin/slot status`). It writes a launcher to `~/.claude/bin/slot` and links it from
-`~/.local/bin/slot`; delete both if you uninstall.
+`~/.local/bin/slot`, replacing nothing of yours. If you uninstall, delete the ones it wrote.
 
 ## What it does in your sessions
 

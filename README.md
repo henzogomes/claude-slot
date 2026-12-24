@@ -34,8 +34,8 @@ in one queue per machine:
 
 The plugin adds `slot` to the Bash tool's PATH, a SessionStart hook that tells every session how
 to use the queue, a PreToolUse guard that notices heavy commands run outside it, a hook that holds
-the `browser` lock while a session uses an MCP browser, and three commands: `/slot:status`,
-`/slot:stats`, `/slot:doctor`.
+the `browser` lock while a session uses an MCP browser, and four commands: `/slot:status`,
+`/slot:stats`, `/slot:doctor`, `/slot:install-cli`.
 
 slot is a single Python 3 file with no dependencies beyond the standard library.
 
@@ -104,7 +104,8 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
    slot status                  # or ~/.claude/bin/slot status, if ~/.local/bin is not on your PATH
    ```
 
-   It replaces no file it did not write and edits no shell startup file.
+   It replaces no file it did not write (a launcher you edited counts as yours), makes no link when
+   another `slot` is already on your `PATH`, and edits no shell startup file.
 
 7. **Updating.** With auto-update on (step 2), there is nothing to do. By hand: run
    `/plugin marketplace update claude-slot`, then `/plugin` to update the installed plugin, and
@@ -123,7 +124,8 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
    `/plugin marketplace remove claude-slot`). The queue state and job log in
    `~/.claude/state/slot/` are kept, so a reinstall picks up the history. To remove them by hand,
    make sure no `slot run` is waiting or running (`slot status`), then delete that folder.
-   If you ran `/slot:install-cli`, also delete `~/.claude/bin/slot` and `~/.local/bin/slot`.
+   If `/slot:install-cli` wrote them, also delete `~/.claude/bin/slot` (its second line names the
+   command) and the `~/.local/bin/slot` link that points at it. Leave a `slot` of your own alone.
 
 9. **Troubleshooting.**
    - *Marketplace add fails* (permission denied, repository not found): check that your GitHub
