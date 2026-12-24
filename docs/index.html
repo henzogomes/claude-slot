@@ -1318,6 +1318,11 @@ function makeSim(el, inSlide) {   // inSlide: the still one on slide 5, without 
   const count = document.getElementById('count');
   const minis = document.getElementById('minis');
   let cur = 0;
+  // each slide has an address: #using-slot (its English name), or its number, #5
+  const slugs = slides.map(s => s.dataset.enAria.toLowerCase().replace(/[^a-z0-9]+/g, '-'));
+  const fromHash = () => { const h = location.hash.slice(1).toLowerCase(); return /^\d+$/.test(h) ? (slides[h - 1] ? h - 1 : -1) : slugs.indexOf(h); };
+  const toHash = () => { const want = cur ? '#' + slugs[cur] : ''; if (location.hash !== want) history.replaceState(null, '', want || location.pathname + location.search); };
+  cur = Math.max(0, fromHash());
   const go = i => { cur = Math.max(0, Math.min(slides.length - 1, i)); slides[cur].scrollIntoView({behavior: still ? 'auto' : 'smooth', inline: 'start', block: 'nearest'}); };
   const buildMinis = () => {
     if (minis.children.length === slides.length) { [...minis.children].forEach((b, i) => { const l = slides[i].getAttribute('aria-label'); b.title = l; b.querySelector('span').textContent = l; }); return; }
@@ -1327,6 +1332,7 @@ function makeSim(el, inSlide) {   // inSlide: the still one on slide 5, without 
   const show = () => {
     count.textContent = `${cur + 1} / ${slides.length}`;
     minis.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-current', i === cur));
+    toHash();
   };
   // slide 5 stands still: only the typed command joins its queue. The moving queue is the big one (Q)
   const liveEl = document.getElementById('simlive'), live = makeSim(liveEl, true), liveSlide = liveEl.closest('.slide');
@@ -1351,7 +1357,11 @@ function makeSim(el, inSlide) {   // inSlide: the still one on slide 5, without 
     });
     leave();
   }, {root: deck, threshold: 0.6});
+  // a link to a slide: be there before the observer looks, and again once images and fonts have settled the layout
+  const arrive = () => slides[cur].scrollIntoView({behavior: 'instant', inline: 'start', block: 'nearest'});
+  if (cur) { arrive(); addEventListener('load', arrive, {once: true}); }
   slides.forEach(s => io.observe(s));
+  addEventListener('hashchange', () => { const i = location.hash ? fromHash() : 0; if (i >= 0 && i !== cur) go(i); else toHash(); });
 
   // PT / EN. Elements carry their English in data-en (data-en-aria, -title, -alt for attributes);
   // the Portuguese is kept in data-pt the first time it is replaced. The slot simulations
