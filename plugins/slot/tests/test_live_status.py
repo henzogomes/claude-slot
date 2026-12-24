@@ -33,6 +33,52 @@ class Live(unittest.TestCase):
         self.assertEqual(len(re.findall(r'(?m)^slot( \S+)? · ', p.stdout)), 1)
         self.assertNotIn('refreshing every', p.stdout)
 
+    def live(self, *keys):
+        """`slot status --every 30` in a terminal, then `stty -a` of that terminal. Types each of
+        `keys`; returns (seconds until the shell ended after the last one, everything printed)."""
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve('/bin/sh', ['sh', '-c', '"$1" "$2" status --every 30; echo "exit=$?"; stty -a',
+                                  'sh', sys.executable, SLOT], CHILD_ENV)
+        try:
+            out = b''
+            end = time.time() + 15
+            while b'refreshing every' not in out and time.time() < end:
+                out += read_until(fd, time.time() + 0.3)
+            for key in keys[:-1]:
+                os.write(fd, key)
+                out += read_until(fd, time.time() + 0.6)
+                self.assertEqual(os.waitpid(pid, os.WNOHANG), (0, 0), 'ended on %r' % key)
+            typed = time.time()
+            os.write(fd, keys[-1])
+            out += read_until(fd, typed + 15)       # ends early when the terminal closes
+            done = os.waitpid(pid, os.WNOHANG)[0]
+            if not done:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+                self.fail('live view did not exit on %r' % keys[-1])
+        finally:
+            os.close(fd)
+        return time.time() - typed, out.decode('utf-8', 'replace')
+
+    def assert_terminal_restored(self, text):
+        settings = text.split('exit=0', 1)[1].split()
+        for flag in ('icanon', 'echo'):
+            self.assertIn(flag, settings)
+
+    def test_q_quits_at_once_and_restores_the_terminal(self):
+        for key in (b'q', b'Q'):
+            took, text = self.live(key)
+            self.assertLess(took, 20, text)         # well before the next refresh
+            self.assertIn('q or Ctrl-C to stop', text)
+            self.assertIn('\x1b[?25h', text)
+            self.assert_terminal_restored(text)
+
+    def test_other_keys_neither_quit_nor_refresh(self):
+        _, text = self.live(b'x', b'\n', b'q')
+        self.assertEqual(text.count('refreshing every 30s'), 1, text)
+        self.assert_terminal_restored(text)
+
     def test_terminal_refreshes_and_ctrl_c_exits_clean(self):
         pid, fd = pty.fork()
         if pid == 0:

@@ -146,7 +146,7 @@ slot run --weight light --label "lint" -- ruff check .
 slot run --weight lowcpu --label "integration run" --est 1200 -- ./run-integration.sh
 slot run --class batch --label "full suite" --est 900 -- yarn test
 slot run --label "push feature/x" -- git push origin feature/x
-slot status            # live view in a terminal; one snapshot otherwise (--once forces it)
+slot status            # live view in a terminal (q quits); one snapshot otherwise (--once forces it)
 slot stats --since 24h # waits per lane, session and kind of job; light-lane candidates
 slot log --tail 20     # the last finished jobs
 slot --version         # the plugin version this slot runs (also on the status header)

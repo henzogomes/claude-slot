@@ -32,13 +32,16 @@ import math
 import os
 import random
 import re
+import select
 import shlex
 import shutil
 import threading
 import signal
 import subprocess
 import sys
+import termios
 import time
+import tty
 import uuid
 from datetime import datetime
 
@@ -5367,6 +5370,7 @@ def heavy_status(st, now):
 SESSION_COLOURS = ['94', '92', '93', '95', '96', '91', '34', '32', '33', '35', '36']   # 16-colour codes: watch -c renders them
 STATUS_COLOR = False
 STATUS_EVERY = None
+STATUS_KEYS = False   # the live view reads keys: q quits
 
 
 def tag(session):
@@ -5880,8 +5884,43 @@ def print_readable(data):
     print()
     tail = 'more detail: slot status --verbose · machine-readable: --json'
     if STATUS_EVERY:
-        tail = 'refreshing every %gs · Ctrl-C to stop · ' % STATUS_EVERY + tail
+        stop = 'q or Ctrl-C' if STATUS_KEYS else 'Ctrl-C'
+        tail = 'refreshing every %gs · %s to stop · ' % (STATUS_EVERY, stop) + tail
     print(c('2', tail))
+
+
+def keys_readable():
+    """Whether the live view may read keys: stdin is a terminal and this process is in its foreground
+    (a background job that touches the terminal is stopped by the system)."""
+    try:
+        fd = sys.stdin.fileno()
+        return os.isatty(fd) and os.tcgetpgrp(fd) == os.getpgrp()
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def wait_for_quit(secs):
+    """Sleep `secs` seconds; True as soon as q is pressed. Other keys are read and ignored. The
+    terminal must be in cbreak mode (see cmd_status); if it cannot be read, this only sleeps."""
+    global STATUS_KEYS
+    end = time.monotonic() + secs
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            return False
+        if not (STATUS_KEYS and keys_readable()):
+            time.sleep(left)
+            return False
+        if not select.select([sys.stdin.fileno()], [], [], left)[0]:
+            return False
+        try:
+            typed = os.read(sys.stdin.fileno(), 1024)
+        except OSError:
+            typed = b''
+        if not typed:                       # the terminal is gone: stop watching it
+            STATUS_KEYS = False
+        elif b'q' in typed.lower():
+            return True
 
 
 def cmd_status(args):
@@ -5917,22 +5956,32 @@ def cmd_status(args):
     if not live:
         show(data)
         return 0
-    global STATUS_EVERY
+    global STATUS_EVERY, STATUS_KEYS
     STATUS_EVERY = every or 5.0
+    STATUS_KEYS = keys_readable()
     out = sys.stdout
+    saved = None
     try:
+        if STATUS_KEYS:
+            # one key at a time, not echoed; Ctrl-C still interrupts
+            saved = termios.tcgetattr(sys.stdin.fileno())
         out.write('\033[?25l')
         while True:
+            if STATUS_KEYS and keys_readable():
+                tty.setcbreak(sys.stdin.fileno(), termios.TCSANOW)   # again each time: a shell resets it on fg
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 show(data)
             out.write('\033[H\033[2J' + buf.getvalue())
             out.flush()
-            time.sleep(STATUS_EVERY)
+            if wait_for_quit(STATUS_EVERY):
+                return 0
             data = with_recent(build_status(st))
     except KeyboardInterrupt:
         return 0
     finally:
+        if saved is not None and keys_readable():
+            termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, saved)
         out.write('\033[?25h')
         out.flush()
 
