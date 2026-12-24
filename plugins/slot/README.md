@@ -38,6 +38,10 @@ Ask Claude, in any session:
 
 `/slot:doctor` checks that everything slot needs works on your machine.
 
+To watch the queue from your own terminal, run `/slot:install-cli` once, then `slot status` there (or
+`~/.claude/bin/slot status`). It writes a launcher to `~/.claude/bin/slot` and links it from
+`~/.local/bin/slot`, replacing nothing of yours. If you uninstall, delete the ones it wrote.
+
 ## What it does in your sessions
 
 slot works through hooks, so it is active in every session while the plugin is enabled:

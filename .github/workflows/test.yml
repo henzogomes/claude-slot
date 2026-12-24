@@ -41,7 +41,7 @@ jobs:
       - name: Compile
         run: |
           python -m py_compile plugins/slot/bin/slot plugins/slot/scripts/guard \
-            plugins/slot/scripts/session-context plugins/slot/scripts/probe-report plugins/slot/scripts/browser-lock
+            plugins/slot/scripts/session-context plugins/slot/scripts/probe-report plugins/slot/scripts/browser-lock plugins/slot/scripts/install-cli
       - name: Test suite
         env:
           SLOT_TEST_TMPDIR: ${{ runner.temp }}/slot-tests
@@ -58,7 +58,7 @@ jobs:
         run: |
           useradd -m tester
           cp -r "$GITHUB_WORKSPACE" /home/tester/src && chown -R tester /home/tester/src
-          su tester -c 'cd /home/tester/src && python3 -m py_compile plugins/slot/bin/slot plugins/slot/scripts/guard plugins/slot/scripts/session-context plugins/slot/scripts/probe-report plugins/slot/scripts/browser-lock && SLOT_TEST_TMPDIR=/home/tester/slot-tests plugins/slot/tests/run-slot-tests.sh'
+          su tester -c 'cd /home/tester/src && python3 -m py_compile plugins/slot/bin/slot plugins/slot/scripts/guard plugins/slot/scripts/session-context plugins/slot/scripts/probe-report plugins/slot/scripts/browser-lock plugins/slot/scripts/install-cli && SLOT_TEST_TMPDIR=/home/tester/slot-tests plugins/slot/tests/run-slot-tests.sh'
 
   changes:
     # Did this push to main touch anything outside docs/? When in doubt, yes.
@@ -96,7 +96,7 @@ jobs:
       - name: Compile
         run: |
           python -m py_compile plugins/slot/bin/slot plugins/slot/scripts/guard \
-            plugins/slot/scripts/session-context plugins/slot/scripts/probe-report plugins/slot/scripts/browser-lock
+            plugins/slot/scripts/session-context plugins/slot/scripts/probe-report plugins/slot/scripts/browser-lock plugins/slot/scripts/install-cli
       - name: Test suite
         env:
           SLOT_TEST_TMPDIR: ${{ runner.temp }}/slot-tests

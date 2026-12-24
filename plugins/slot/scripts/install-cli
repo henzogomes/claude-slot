@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Put `slot` in the user's own terminal (/slot:install-cli). The plugin's bin/ is only on the
+PATH of Claude's Bash tool, so this writes two things in the home folder:
+
+  ~/.claude/bin/slot    a launcher that runs the newest installed version of the plugin's slot
+  ~/.local/bin/slot     a link to that launcher, so a plain `slot` works where ~/.local/bin is on PATH
+
+It never replaces a file or link it did not write (an edited launcher counts as the user's), makes
+no link when another `slot` is on PATH, and edits no shell startup file.
+Usage: install-cli [plugin-root]   (default: the folder above this script)
+Exit 0 = the launcher is in place; 1 = it is not, and nothing of the user's was changed."""
+import hashlib
+import os
+import re
+import shlex
+import sys
+
+# The second line of a launcher: the checksum of everything below it, so that a later run may update
+# its own launcher and never one that was edited or written by hand.
+STAMP = '# slot launcher written by /slot:install-cli, checksum %s'
+STAMP_RE = re.compile(re.escape(STAMP).replace('%s', '([0-9a-f]{16})') + '$')
+
+NOTE = '# It runs the newest installed version of the plugin. If you edit it, the command leaves it alone.\n'
+
+# Installed from a marketplace: <cache>/<marketplace>/slot/<version>/bin/slot. Claude Code marks a
+# version that is no longer installed with .orphaned_at and deletes the folder some time later.
+CACHED = """s=$(for f in {versions}/*/bin/slot; do
+  [ -f "$f" ] && [ ! -e "${{f%/bin/slot}}/.orphaned_at" ] && printf '%s\\n' "$f"
+done | sort -V | tail -1)
+[ -n "$s" ] || {{ echo "slot: the slot plugin is not installed (nothing under {shown})" >&2; exit 70; }}
+exec "$s" "$@\""""
+
+
+def versions_dir(root):
+    """The folder holding one folder per version, or None for a root outside a plugin cache."""
+    parent = os.path.dirname(root)
+    versioned = re.match(r'\d+(\.\d+)+', os.path.basename(root))
+    return parent if versioned and os.path.basename(parent) == 'slot' else None
+
+
+def checksum(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def launcher_text(root):
+    """A root inside the plugin cache follows updates; any other (--plugin-dir) is run as it is."""
+    versions = versions_dir(root)
+    if versions:
+        body = CACHED.format(versions=shlex.quote(versions), shown=re.sub(r'["$`\\]', '?', versions))
+    else:
+        body = 'exec %s "$@"' % shlex.quote(os.path.join(root, 'bin', 'slot'))
+    rest = NOTE + body + '\n'
+    return '#!/bin/sh\n%s\n%s' % (STAMP % checksum(rest), rest)
+
+
+def is_ours(text):
+    """True when this command wrote the text and nobody has changed it since."""
+    parts = text.split('\n', 2)
+    if len(parts) != 3 or parts[0] != '#!/bin/sh':
+        return False
+    stamp = STAMP_RE.match(parts[1])
+    return bool(stamp) and stamp.group(1) == checksum(parts[2])
+
+
+def write_launcher(path, text):
+    """'written', 'unchanged' or 'foreign' (something else is there)."""
+    if os.path.islink(path) or (os.path.exists(path) and not os.path.isfile(path)):
+        return 'foreign'
+    if os.path.isfile(path):
+        with open(path, 'rb') as f:
+            old = f.read(65536).decode('utf-8', 'replace')
+        if not is_ours(old):
+            return 'foreign'
+        if old == text and os.access(path, os.X_OK):
+            return 'unchanged'
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = '%s.%d.tmp' % (path, os.getpid())
+    with open(tmp, 'w') as f:
+        f.write(text)
+    os.chmod(tmp, 0o755)
+    os.replace(tmp, path)
+    return 'written'
+
+
+def other_slot(path_var, root, launcher):
+    """The first `slot` on PATH that is neither this plugin's nor the launcher, or None."""
+    own = os.path.realpath(versions_dir(root) or root) + os.sep
+    for folder in path_var.split(os.pathsep):
+        found = os.path.join(folder, 'slot')
+        if not folder or not os.path.isfile(found) or not os.access(found, os.X_OK):
+            continue
+        real = os.path.realpath(found)
+        if real != os.path.realpath(launcher) and not real.startswith(own):
+            return found
+    return None
+
+
+def is_our_link(link, target):
+    return os.path.islink(link) and os.path.realpath(link) == os.path.realpath(target)
+
+
+def link_launcher(link, target):
+    """'written', 'unchanged' or 'foreign'."""
+    if is_our_link(link, target):
+        return 'unchanged'
+    if os.path.lexists(link):
+        return 'foreign'
+    os.makedirs(os.path.dirname(link), exist_ok=True)
+    os.symlink(target, link)
+    return 'written'
+
+
+def main(argv):
+    root = argv[1] if len(argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = os.path.abspath(root)
+    home = os.path.expanduser('~')
+    launcher = os.path.join(home, '.claude', 'bin', 'slot')
+    link = os.path.join(home, '.local', 'bin', 'slot')
+    path_var = os.environ.get('PATH', '')
+    full = 'In a terminal, run: ~/.claude/bin/slot status'
+
+    try:
+        state = write_launcher(launcher, launcher_text(root))
+    except OSError as e:
+        print('Could not write ~/.claude/bin/slot (%s), so nothing was changed.' % e.strerror)
+        return 1
+    if state == 'foreign':
+        print('~/.claude/bin/slot exists and was not written by this command (or was edited since),')
+        print('so nothing was changed. Move it aside and run /slot:install-cli again.')
+        return 1
+    print('~/.claude/bin/slot: %s' % state)
+
+    other = other_slot(path_var, root, launcher)
+    if other:
+        if is_our_link(link, launcher):
+            print('~/.local/bin/slot: unchanged')
+        shown = '~' + other[len(home):] if other.startswith(home + os.sep) else other
+        print('Another `slot` is on your PATH (%s), so a plain `slot` may run that one.' % shown)
+        print(full)
+        return 0
+    try:
+        linked = link_launcher(link, launcher)
+    except OSError as e:
+        print('Could not create ~/.local/bin/slot (%s).' % e.strerror)
+        print(full)
+        return 0
+    if linked == 'foreign':
+        print('~/.local/bin/slot is something else and was left alone.')
+        print(full)
+        return 0
+    print('~/.local/bin/slot: %s' % linked)
+    if os.path.join(home, '.local', 'bin') in [os.path.normpath(p) for p in path_var.split(os.pathsep) if p]:
+        print('In a new terminal, run: slot status')
+    else:
+        print('~/.local/bin is not on your PATH. Run ~/.claude/bin/slot status, or add this line to')
+        print('your shell startup file (~/.zshrc or ~/.bashrc):')
+        print('  export PATH="$HOME/.local/bin:$PATH"')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
