@@ -1,6 +1,6 @@
 {
   "name": "slot",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Machine-wide job queue: one heavy job (tests, typechecks, builds, pushes) at a time across every Claude Code session and terminal, a light lane for short jobs, a lowcpu lane for long jobs that mostly wait, shortest-job-first ordering, named locks (taken on their own around MCP browser tools), and hooks that teach sessions to use it.",
   "author": {
     "name": "Henzo Gomes"

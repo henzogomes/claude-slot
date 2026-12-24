@@ -95,7 +95,18 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
      the wait between looks is 1-2 times that for the first three places and 2-5 times further
      back; an invalid value or one at or below 0 means the default).
 
-6. **Updating.** With auto-update on (step 2), there is nothing to do. By hand: run
+6. **Your own terminal (optional).** The plugin puts `slot` on the `PATH` of Claude's Bash tool
+   only. To use it from your terminal too, run `/slot:install-cli` once in Claude Code. It writes
+   a launcher to `~/.claude/bin/slot`, which always runs the newest installed version, and links
+   it from `~/.local/bin/slot`. Then, in a terminal:
+
+   ```
+   slot status                  # or ~/.claude/bin/slot status, if ~/.local/bin is not on your PATH
+   ```
+
+   It replaces no file it did not write and edits no shell startup file.
+
+7. **Updating.** With auto-update on (step 2), there is nothing to do. By hand: run
    `/plugin marketplace update claude-slot`, then `/plugin` to update the installed plugin, and
    restart the session. A new version only appears when the plugin's version number changes.
    Sessions that were already open keep running the old version until they are restarted (the
@@ -108,12 +119,13 @@ slot is a single Python 3 file with no dependencies beyond the standard library.
    command itself asks for no restarts. A session that ran `/reload-plugins` instead of restarting
    may still be listed there.
 
-7. **Uninstalling.** `/plugin uninstall slot@claude-slot` (and, if you like,
+8. **Uninstalling.** `/plugin uninstall slot@claude-slot` (and, if you like,
    `/plugin marketplace remove claude-slot`). The queue state and job log in
    `~/.claude/state/slot/` are kept, so a reinstall picks up the history. To remove them by hand,
    make sure no `slot run` is waiting or running (`slot status`), then delete that folder.
+   If you ran `/slot:install-cli`, also delete `~/.claude/bin/slot` and `~/.local/bin/slot`.
 
-8. **Troubleshooting.**
+9. **Troubleshooting.**
    - *Marketplace add fails* (permission denied, repository not found): check that your GitHub
      account can open the repository in a browser, then test `ssh -T git@github.com` (or
      `gh auth status` for HTTPS). A key behind a host alias needs the alias in the URL.
