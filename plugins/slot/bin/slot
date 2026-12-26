@@ -282,7 +282,7 @@ LANES (v2, heavy lane extended in v3)
   LIGHT ADMISSION GATE. A light ticket that may take a light seat (see LIGHT LANE v4) takes it
   only when the system-wide free memory percentage (macOS memory_pressure, Linux MemAvailable)
   is >= SLOT_LIGHT_MEM_FREE_PCT (default 15) AND the running heavy job has not grown swap by
-  SLOT_LIGHT_SWAP_GROWTH_MB (default 256) or more. With SLOT_LIGHT_LOAD_CHECK=1 the 1-minute load
+  SLOT_LIGHT_SWAP_GROWTH_MB (default 256) or more (Linux: zram is not counted). With SLOT_LIGHT_LOAD_CHECK=1 the 1-minute load
   average must also be below SLOT_LIGHT_LOAD_MAX (default = core count). While closed it
   waits WITHOUT a seat (v4; before v4 it held the seat, shown as `preflight: gate wait`) and
   prints `slot: light lane gated: load 9.2 >= 6.6` (or `memory free 9% < 15%`) on entry and
@@ -673,7 +673,7 @@ OS PROBES (2026-12-11: macOS and Linux; Windows exits 70 "slot needs macOS or Li
   memory pressure       sysctl kern.memorystatus_vm_pressure_   PSI /proc/pressure/memory: full avg10
                         level (1 normal, 2 warn, 4 critical)    >= 10 critical, some avg10 >= 10 warn;
                                                                 no PSI: MemAvailable < 5% / < 10%
-  swap used             sysctl vm.swapusage                     /proc/meminfo SwapTotal - SwapFree
+  swap used             sysctl vm.swapusage                     /proc/swaps Used, zram left out
   process table, cpu,   ps -axww / ps -axo                      /proc/<pid>/stat and cmdline
   rss, elapsed
   session of a wrapper  ps eww (environment)                    /proc/<pid>/environ
@@ -1886,16 +1886,18 @@ def command_kind(cmd, depth=0):
 
 
 def swap_used_mb():
-    """Swap in use (MB), None if unknown. macOS: sysctl -n vm.swapusage. Linux: SwapTotal - SwapFree
-    from /proc/meminfo."""
+    """Swap in use (MB), None if unknown. macOS: sysctl -n vm.swapusage. Linux: the Used column of
+    /proc/swaps without the zram devices. zram is compressed RAM, so pages moved there are not disk
+    swap, and the memory it takes already shows in MemAvailable."""
     try:
-        if sys.platform == 'darwin':
-            out = subprocess.run(['sysctl', '-n', 'vm.swapusage'], stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL, universal_newlines=True, timeout=3).stdout
-            m = re.search(r'used = ([0-9.]+)M', out)
-            return round(float(m.group(1))) if m else None
-        kv = parse_meminfo(_read_text('/proc/meminfo'))
-        return round((kv['SwapTotal'] - kv['SwapFree']) / 1024)
+        if IS_LINUX:
+            rows = [line.split() for line in _read_text('/proc/swaps').splitlines()[1:]]
+            return round(sum(int(r[3]) for r in rows
+                             if not os.path.basename(r[0]).startswith('zram')) / 1024)
+        out = subprocess.run(['sysctl', '-n', 'vm.swapusage'], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, universal_newlines=True, timeout=3).stdout
+        m = re.search(r'used = ([0-9.]+)M', out)
+        return round(float(m.group(1))) if m else None
     except Exception:
         return None
 

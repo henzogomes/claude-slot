@@ -86,9 +86,14 @@ class Meminfo(Restore):
         self.addCleanup(os.environ.pop, 'SLOT_FAKE_MEM_FREE_PCT', None)
         self.assertEqual(m.probe_mem_free_pct(), 42.0)
 
-    def test_swap_from_meminfo_fields(self):
-        kv = m.parse_meminfo(MEMINFO)
-        self.assertEqual(round((kv['SwapTotal'] - kv['SwapFree']) / 1024), 1024)
+    def test_swap_used_leaves_zram_out(self):
+        # zram is compressed RAM: pages moved there do not mean the disk is being used
+        head = 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n'
+        zram = '/dev/zram0                              partition\t8388604\t\t1239776\t\t100\n'
+        disk = '/swapfile                               file\t\t16777212\t\t524288\t\t-1\n'
+        for text, want in ((head + disk + zram, 512), (head + zram, 0), (head, 0)):
+            self.patch(IS_LINUX=True, _read_text=lambda p, t=text: {'/proc/swaps': t}.get(p, MEMINFO))
+            self.assertEqual(m.swap_used_mb(), want, text)
 
 
 class Psi(Restore):
