@@ -74,7 +74,8 @@ class Units(unittest.TestCase):
         real = m.heavy_swap_growth
         try:
             m.heavy_swap_growth = lambda st: 10
-            with Env(SLOT_FAKE_LOAD='99', SLOT_FAKE_MEM_FREE_PCT='50', SLOT_LIGHT_LOAD_CHECK=None):
+            with Env(SLOT_FAKE_LOAD='99', SLOT_FAKE_MEM_FREE_PCT='50', SLOT_LIGHT_LOAD_CHECK=None,
+                     SLOT_FAKE_MEM_PRESSURE='1'):
                 self.assertIsNone(m.light_gate_reason(11, 15, set()))
             with Env(SLOT_FAKE_LOAD='99', SLOT_FAKE_MEM_FREE_PCT='50', SLOT_LIGHT_LOAD_CHECK='1'):
                 self.assertIn('load', m.light_gate_reason(11, 15, set()))
@@ -85,6 +86,37 @@ class Units(unittest.TestCase):
                 self.assertIn('swap', m.light_gate_reason(11, 15, set()))
         finally:
             m.heavy_swap_growth = real
+
+    def test_light_gate_holds_on_memory_pressure_on_linux(self):
+        real = m.heavy_swap_growth, m.IS_LINUX
+        room = dict(SLOT_FAKE_MEM_FREE_PCT='50', SLOT_LIGHT_LOAD_CHECK=None)
+        try:
+            m.heavy_swap_growth = lambda st: 0
+            for linux, level, held in ((True, '1', False), (True, '2', True), (True, '4', True),
+                                       (True, 'fail', False), (False, '4', False)):
+                m.IS_LINUX = linux
+                with Env(SLOT_FAKE_MEM_PRESSURE=level, **room):
+                    reason = m.light_gate_reason(11, 15, set())
+                self.assertEqual('memory pressure' in (reason or ''), held, (linux, level, reason))
+        finally:
+            m.heavy_swap_growth, m.IS_LINUX = real
+
+    def test_light_gate_ignores_pressure_without_psi(self):
+        # without PSI the level comes from MemAvailable < 10%, which would override a lowered floor
+        real = m.heavy_swap_growth, m.IS_LINUX, m._read_text
+
+        def read(path):
+            if path == '/proc/pressure/memory':
+                raise OSError('no PSI')
+            return 'MemTotal: 1000 kB\nMemAvailable: 80 kB\n'
+        try:
+            m.heavy_swap_growth, m.IS_LINUX, m._read_text = (lambda st: 0), True, read
+            with Env(SLOT_FAKE_MEM_FREE_PCT='8', SLOT_FAKE_MEM_PRESSURE=None,
+                     SLOT_LIGHT_LOAD_CHECK=None):
+                self.assertIsNone(m.light_gate_reason(11, 5, set()))
+                self.assertEqual(m.probe_mem_pressure(), 2)   # heavy pairing keeps the fallback
+        finally:
+            m.heavy_swap_growth, m.IS_LINUX, m._read_text = real
 
     def test_foreign_remembered(self):
         class St: pass

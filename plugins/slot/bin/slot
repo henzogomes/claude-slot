@@ -279,17 +279,19 @@ LANES (v2, heavy lane extended in v3)
   vitest / playwright / dotnet test, typechecks of a large project, builds, installs of big
   dependency trees, pushes whose pre-push hook runs a typecheck or tests. WHEN UNSURE: HEAVY.
 
-  LIGHT ADMISSION GATE. A light ticket that may take a light seat (see LIGHT LANE v4) takes it
-  only when the system-wide free memory percentage (macOS memory_pressure, Linux MemAvailable)
-  is >= SLOT_LIGHT_MEM_FREE_PCT (default 15) AND the running heavy job has not grown swap by
-  SLOT_LIGHT_SWAP_GROWTH_MB (default 256) or more. With SLOT_LIGHT_LOAD_CHECK=1 the 1-minute load
-  average must also be below SLOT_LIGHT_LOAD_MAX (default = core count). While closed it
-  waits WITHOUT a seat (v4; before v4 it held the seat, shown as `preflight: gate wait`) and
-  prints `slot: light lane gated: load 9.2 >= 6.6` (or `memory free 9% < 15%`) on entry and
-  every 60 s. Once the ticket has been queued for SLOT_LOAD_MAX_SECONDS (default 600; v4 counts
-  from the queue time, so waits never stack up job after job) it prints a LOADED line and
-  proceeds anyway, so a loaded machine never starves light jobs. SLOT_LOAD_MAX_SECONDS=0 turns
-  the gate off. A failing probe fails OPEN (stderr note), it never blocks. The gate is checked
+  LIGHT ADMISSION GATE. A light ticket that may take a light seat (see LIGHT LANE v4) takes
+  it only when the system-wide free memory percentage (macOS memory_pressure, Linux
+  MemAvailable) is >= SLOT_LIGHT_MEM_FREE_PCT (default 15) AND the running heavy job has not
+  grown swap by SLOT_LIGHT_SWAP_GROWTH_MB (default 256) or more (Linux: only swap on disk
+  counts, not zram or zswap). On a Linux with PSI memory pressure must also be normal (see
+  OS PROBES). With SLOT_LIGHT_LOAD_CHECK=1 the 1-minute load average must also be below
+  SLOT_LIGHT_LOAD_MAX (default = core count). While closed it waits WITHOUT a seat (v4;
+  before v4 it held the seat, shown as `preflight: gate wait`) and prints `slot:
+  light lane gated: load 9.2 >= 6.6` (or `memory free 9% < 15%`) on entry and every 60 s.
+  Once the ticket has been queued for SLOT_LOAD_MAX_SECONDS (default 600; v4 counts from the
+  queue time, so waits never stack up job after job) it prints a LOADED line and proceeds
+  anyway, so a loaded machine never starves light jobs. SLOT_LOAD_MAX_SECONDS=0 turns the
+  gate off. A failing probe fails OPEN (stderr note), it never blocks. The gate is checked
   every SLOT_LIGHT_GATE_POLL seconds (default 5). Light jobs skip the foreign-process check.
 
   --urgent (any weight): the ticket sorts ahead of every non-urgent ticket in its lane
@@ -358,7 +360,7 @@ LOWCPU LANE (0.4.0)
   Declare with --weight lowcpu; nothing moves there on its own.
   SEATS. Two (holder-lowcpu.lock, holder-lowcpu2.lock; tickets in queue-lowcpu/), FIFO with urgent
   first; --class has no effect. It runs beside the heavy and light lanes. Admission goes through the
-  light lane's gate (free memory and the heavy job's swap growth, same SLOT_LIGHT_* settings): a gated
+  light lane's gate (free memory, the heavy job's swap growth, Linux PSI pressure): a gated
   job waits WITHOUT a seat. It gives up waiting after SLOT_LOAD_MAX_SECONDS too, but counted from
   when the gate first closes on the job and only while the gate is what it waits for, so a long wait
   for a seat does not use the limit up. No foreign-process check. A nested `slot run` inside a
@@ -673,7 +675,7 @@ OS PROBES (2026-12-11: macOS and Linux; Windows exits 70 "slot needs macOS or Li
   memory pressure       sysctl kern.memorystatus_vm_pressure_   PSI /proc/pressure/memory: full avg10
                         level (1 normal, 2 warn, 4 critical)    >= 10 critical, some avg10 >= 10 warn;
                                                                 no PSI: MemAvailable < 5% / < 10%
-  swap used             sysctl vm.swapusage                     /proc/meminfo SwapTotal - SwapFree
+  swap used             sysctl vm.swapusage                     /proc/swaps Used, zram and zswap left out
   process table, cpu,   ps -axww / ps -axo                      /proc/<pid>/stat and cmdline
   rss, elapsed
   session of a wrapper  ps eww (environment)                    /proc/<pid>/environ
@@ -1173,15 +1175,18 @@ def os_mem_free_pct():
     return float(m.group(1))
 
 
-def os_mem_pressure_raw():
+def os_mem_pressure_raw(psi_only=False):
     """Memory pressure level as text ("1", "2" or "4"). Raises ProbeError.
     macOS: sysctl -n kern.memorystatus_vm_pressure_level.
-    Linux: PSI /proc/pressure/memory (psi_level); without PSI, the MemAvailable % (memavail_level)."""
+    Linux: PSI /proc/pressure/memory (psi_level); without PSI, the MemAvailable % (memavail_level),
+    or None with psi_only."""
     if IS_LINUX:
         try:
             return str(psi_level(parse_psi(_read_text('/proc/pressure/memory'))))
         except (OSError, ProbeError):
             pass   # no PSI in this kernel (absent, or EOPNOTSUPP with psi=0): use MemAvailable
+        if psi_only:
+            return None
         try:
             return str(memavail_level(meminfo_free_pct(parse_meminfo(_read_text('/proc/meminfo')))))
         except OSError as e:
@@ -1885,17 +1890,35 @@ def command_kind(cmd, depth=0):
     return None
 
 
-def swap_used_mb():
-    """Swap in use (MB), None if unknown. macOS: sysctl -n vm.swapusage. Linux: SwapTotal - SwapFree
-    from /proc/meminfo."""
+def swap_used_linux_kb():
+    """Swap that reached a disk (kB): the Used column of /proc/swaps without what only sits in
+    compressed RAM. zram devices are left out (the memory they take shows in MemAvailable). zswap
+    keeps pages in RAM that still count as Used on the device under it, so Zswapped (meminfo) comes
+    off too, except what may belong to the zram devices. Without a readable /proc/swaps:
+    SwapTotal - SwapFree."""
+    kv = parse_meminfo(_read_text('/proc/meminfo'))
     try:
-        if sys.platform == 'darwin':
-            out = subprocess.run(['sysctl', '-n', 'vm.swapusage'], stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL, universal_newlines=True, timeout=3).stdout
-            m = re.search(r'used = ([0-9.]+)M', out)
-            return round(float(m.group(1))) if m else None
-        kv = parse_meminfo(_read_text('/proc/meminfo'))
-        return round((kv['SwapTotal'] - kv['SwapFree']) / 1024)
+        disk = zram = 0
+        for line in _read_text('/proc/swaps').splitlines()[1:]:
+            row = line.split()
+            if os.path.basename(row[0]).startswith('zram'):
+                zram += int(row[3])
+            else:
+                disk += int(row[3])
+    except (OSError, ValueError, IndexError):
+        return kv['SwapTotal'] - kv['SwapFree']
+    return max(0, disk - max(0, kv.get('Zswapped', 0) - zram))
+
+
+def swap_used_mb():
+    """Swap in use (MB), None if unknown. macOS: sysctl -n vm.swapusage. Linux: swap_used_linux_kb."""
+    try:
+        if IS_LINUX:
+            return round(swap_used_linux_kb() / 1024)
+        out = subprocess.run(['sysctl', '-n', 'vm.swapusage'], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, universal_newlines=True, timeout=3).stdout
+        m = re.search(r'used = ([0-9.]+)M', out)
+        return round(float(m.group(1))) if m else None
     except Exception:
         return None
 
@@ -2426,8 +2449,8 @@ def heavy_swap_growth(st):
 
 def light_gate_reason(limit, min_free, noted):
     """None when the gate is open, else a short reason. A failing probe fails OPEN (noted once).
-    Since 2026-12-10 the gate looks at memory, not load: free memory and the running heavy job's swap
-    growth. The load test returns only with SLOT_LIGHT_LOAD_CHECK=1 (one push whose hook runs a big
+    Since 2026-12-10 the gate looks at memory, not load: free memory, the running heavy job's swap
+    growth and, on Linux, the memory pressure level. The load test returns only with SLOT_LIGHT_LOAD_CHECK=1 (one push whose hook runs a big
     typecheck alone drives the load average to 50-70, so load said little about room for a lint)."""
     if os.environ.get('SLOT_LIGHT_LOAD_CHECK') == '1':
         try:
@@ -2450,6 +2473,18 @@ def light_gate_reason(limit, min_free, noted):
         if 'mem' not in noted:
             noted.add('mem')
             say('light gate: memory probe failed (%s) - failing open' % e)
+    # Linux: the swap growth above leaves zram out, so real stalls are read from the pressure level.
+    if IS_LINUX:
+        try:
+            # PSI only: the level guessed without it is a free memory floor of its own, which would
+            # override SLOT_LIGHT_MEM_FREE_PCT.
+            level = probe_mem_pressure(psi_only=True)
+            if level is not None and level > 1:
+                return 'memory pressure %s (%d)' % (MEM_LEVEL_NAMES.get(level, 'not normal'), level)
+        except ProbeError as e:
+            if 'pressure' not in noted:
+                noted.add('pressure')
+                say('light gate: memory pressure probe failed (%s) - failing open' % e)
     return None
 
 
@@ -2491,15 +2526,17 @@ def heavy_capacity(st):
     return max(1, min(HEAVY_MAX_LIMIT, v)), src
 
 
-def probe_mem_pressure():
+def probe_mem_pressure(psi_only=False):
     """Memory pressure level: 1 normal, 2 warn, 4 critical (os_mem_pressure_raw: macOS sysctl, Linux
-    PSI). Raises ProbeError."""
+    PSI). Raises ProbeError. psi_only: None on a Linux without PSI."""
     fake = fake_value('SLOT_FAKE_MEM_PRESSURE')
     raw = fake
     if fake is not None and fake.lower() == 'fail':
         raise ProbeError('simulated failure')
     if raw is None:
-        raw = os_mem_pressure_raw()
+        raw = os_mem_pressure_raw(psi_only)
+        if raw is None:
+            return None
     try:
         return int(float(raw))
     except ValueError:
@@ -5284,7 +5321,7 @@ def light_status(st, now):
             else:
                 cores = cpu_cores()
                 reason = light_gate_reason(env_num('SLOT_LIGHT_LOAD_MAX', float(cores)),
-                                           env_num('SLOT_LIGHT_MEM_FREE_PCT', 15.0), set(['load', 'mem']))
+                                           env_num('SLOT_LIGHT_MEM_FREE_PCT', 15.0), set(['load', 'mem', 'pressure']))
                 waiting = ('light lane gated: %s (no seat held)' % reason) if reason else \
                     'head starts at its next poll'
         else:
@@ -5316,7 +5353,7 @@ def lowcpu_status(st, now):
             off = d['eligible'][0]['_resume'] or env_num('SLOT_LOAD_MAX_SECONDS', 600.0) <= 0
             reason = None if off else light_gate_reason(
                 env_num('SLOT_LIGHT_LOAD_MAX', float(cores)), env_num('SLOT_LIGHT_MEM_FREE_PCT', 15.0),
-                set(['load', 'mem']))
+                set(['load', 'mem', 'pressure']))
             waiting = ('lowcpu lane gated: %s (no seat held)' % reason) if reason else 'head starts at its next poll'
         else:
             waiting = d['reason'] or 'waiting'

@@ -603,7 +603,8 @@ class TestSlotV2(SlotTestCase):
     def gate_env(self, **extra):
         """Light gate ON, deterministic: explicit limits, fast polling, healthy fake probes."""
         base = dict(SLOT_LOAD_MAX_SECONDS='600', SLOT_LIGHT_LOAD_MAX='5', SLOT_LIGHT_MEM_FREE_PCT='15',
-                    SLOT_LIGHT_GATE_POLL='0.2', SLOT_FAKE_LOAD='0.1', SLOT_FAKE_MEM_FREE_PCT='80')
+                    SLOT_LIGHT_GATE_POLL='0.2', SLOT_FAKE_LOAD='0.1', SLOT_FAKE_MEM_FREE_PCT='80',
+                    SLOT_FAKE_MEM_PRESSURE='1')
         base.update(extra)
         return self.env(**base)
 

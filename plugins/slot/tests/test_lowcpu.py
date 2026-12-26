@@ -52,6 +52,7 @@ class LowCpu(base.SlotTestCase):
             e.pop(k, None)
         e.update(SLOT_HEAVY_MAX='1', SLOT_METER='0', SLOT_KEEP_AWAKE='0', SLOT_STATUS_VERBOSE='0',
                  SLOT_FAKE_LOAD='1',                         # not this machine's load
+                 SLOT_FAKE_MEM_PRESSURE='1',                 # nor its memory pressure
                  SLOT_RULES=os.path.join(self.tmp, 'no-rules.json'),
                  # the guard on a test clock: a 1.5 s window, half a core counts as busy
                  SLOT_LOWCPU_SAMPLE='0.2', SLOT_LOWCPU_WINDOW='1.5', SLOT_LOWCPU_BUSY_PCT='40')
