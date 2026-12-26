@@ -101,6 +101,23 @@ class Units(unittest.TestCase):
         finally:
             m.heavy_swap_growth, m.IS_LINUX = real
 
+    def test_light_gate_ignores_pressure_without_psi(self):
+        # without PSI the level comes from MemAvailable < 10%, which would override a lowered floor
+        real = m.heavy_swap_growth, m.IS_LINUX, m._read_text
+
+        def read(path):
+            if path == '/proc/pressure/memory':
+                raise OSError('no PSI')
+            return 'MemTotal: 1000 kB\nMemAvailable: 80 kB\n'
+        try:
+            m.heavy_swap_growth, m.IS_LINUX, m._read_text = (lambda st: 0), True, read
+            with Env(SLOT_FAKE_MEM_FREE_PCT='8', SLOT_FAKE_MEM_PRESSURE=None,
+                     SLOT_LIGHT_LOAD_CHECK=None):
+                self.assertIsNone(m.light_gate_reason(11, 5, set()))
+                self.assertEqual(m.probe_mem_pressure(), 2)   # heavy pairing keeps the fallback
+        finally:
+            m.heavy_swap_growth, m.IS_LINUX, m._read_text = real
+
     def test_foreign_remembered(self):
         class St: pass
         st = St(); st.dir = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))

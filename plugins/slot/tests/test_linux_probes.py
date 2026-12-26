@@ -95,6 +95,31 @@ class Meminfo(Restore):
             self.patch(IS_LINUX=True, _read_text=lambda p, t=text: {'/proc/swaps': t}.get(p, MEMINFO))
             self.assertEqual(m.swap_used_mb(), want, text)
 
+    def swap_with(self, swaps, meminfo):
+        def read(path):
+            if path != '/proc/swaps':
+                return meminfo
+            if swaps is None:
+                raise OSError('no /proc/swaps')
+            return swaps
+        self.patch(IS_LINUX=True, _read_text=read)
+        return m.swap_used_mb()
+
+    def test_swap_used_leaves_zswap_out(self):
+        # zswap keeps pages compressed in RAM, yet they count as Used on the swap device under it
+        head = 'Filename Type Size Used Priority\n'
+        disk = '/swapfile file 16777212 524288 -1\n'                     # 512 MB
+        zram = '/dev/zram0 partition 8388604 1048576 100\n'              # 1024 MB
+        for swaps, zswapped_kb, want in ((disk, 307200, 212), (disk, 9999999, 0),
+                                         (disk + zram, 1048576, 512),    # all of it may sit on zram
+                                         (disk + zram, 1150976, 412)):   # 100 MB more than zram holds
+            got = self.swap_with(head + swaps, MEMINFO + 'Zswapped: %d kB\n' % zswapped_kb)
+            self.assertEqual(got, want, (swaps, zswapped_kb))
+
+    def test_swap_used_falls_back_to_meminfo(self):
+        for swaps in (None, 'Filename Type Size Used Priority\n/dev/sda2 partition\n'):
+            self.assertEqual(self.swap_with(swaps, MEMINFO), 1024, swaps)
+
 
 class Psi(Restore):
     def test_parse(self):
