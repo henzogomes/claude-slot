@@ -186,8 +186,9 @@ slot run --weight lowcpu --label "device session" --est 1800 -- ./device-session
 
 - **Explicit only.** Nothing moves to this lane on its own. Without the flag a job is heavy, as before.
 - **Seats.** Two, first come first served (`--urgent` goes first), beside the heavy and light lanes.
-  A lowcpu job waits, without a seat, while free memory is short or the running heavy job is pushing
-  the machine into swap (the light lane's gate, with the same settings). It starts anyway once the
+  A lowcpu job waits, without a seat, while free memory is short, the running heavy job is pushing
+  the machine into swap, or Linux reports memory pressure (the light lane's gate, with the same
+  settings). It starts anyway once the
   gate itself has kept it waiting for 10 minutes; time spent waiting for a seat does not count.
 - **What not to put there.** Builds, test suites, typechecks, and anything that starts containers
   (their processor time is spent outside the job's processes, so the guard cannot see it).

@@ -279,18 +279,20 @@ LANES (v2, heavy lane extended in v3)
   vitest / playwright / dotnet test, typechecks of a large project, builds, installs of big
   dependency trees, pushes whose pre-push hook runs a typecheck or tests. WHEN UNSURE: HEAVY.
 
-  LIGHT ADMISSION GATE. A light ticket that may take a light seat (see LIGHT LANE v4) takes it
-  only when the system-wide free memory percentage (macOS memory_pressure, Linux MemAvailable)
-  is >= SLOT_LIGHT_MEM_FREE_PCT (default 15) AND the running heavy job has not grown swap by
-  SLOT_LIGHT_SWAP_GROWTH_MB (default 256) or more (Linux: zram is not counted). With SLOT_LIGHT_LOAD_CHECK=1 the 1-minute load
-  average must also be below SLOT_LIGHT_LOAD_MAX (default = core count). While closed it
-  waits WITHOUT a seat (v4; before v4 it held the seat, shown as `preflight: gate wait`) and
-  prints `slot: light lane gated: load 9.2 >= 6.6` (or `memory free 9% < 15%`) on entry and
-  every 60 s. Once the ticket has been queued for SLOT_LOAD_MAX_SECONDS (default 600; v4 counts
-  from the queue time, so waits never stack up job after job) it prints a LOADED line and
-  proceeds anyway, so a loaded machine never starves light jobs. SLOT_LOAD_MAX_SECONDS=0 turns
-  the gate off. A failing probe fails OPEN (stderr note), it never blocks. The gate is checked
-  every SLOT_LIGHT_GATE_POLL seconds (default 5). Light jobs skip the foreign-process check.
+  LIGHT ADMISSION GATE. A light ticket that may take a light seat (see LIGHT LANE v4) takes
+  it only when the system-wide free memory percentage (macOS memory_pressure, Linux
+  MemAvailable) is >= SLOT_LIGHT_MEM_FREE_PCT (default 15) AND the running heavy job has not
+  grown swap by SLOT_LIGHT_SWAP_GROWTH_MB (default 256) or more (Linux: zram is not
+  counted). On Linux memory pressure must also be normal (see OS PROBES). With
+  SLOT_LIGHT_LOAD_CHECK=1 the 1-minute load average must also be below SLOT_LIGHT_LOAD_MAX
+  (default = core count). While closed it waits WITHOUT a seat (v4; before v4 it held the
+  seat, shown as `preflight: gate wait`) and prints `slot: light lane gated: load 9.2 >=
+  6.6` (or `memory free 9% < 15%`) on entry and every 60 s. Once the ticket has been queued
+  for SLOT_LOAD_MAX_SECONDS (default 600; v4 counts from the queue time, so waits never
+  stack up job after job) it prints a LOADED line and proceeds anyway, so a loaded machine
+  never starves light jobs. SLOT_LOAD_MAX_SECONDS=0 turns the gate off. A failing probe
+  fails OPEN (stderr note), it never blocks. The gate is checked every SLOT_LIGHT_GATE_POLL
+  seconds (default 5). Light jobs skip the foreign-process check.
 
   --urgent (any weight): the ticket sorts ahead of every non-urgent ticket in its lane
   (urgent tickets FIFO among themselves, urgent beats batch aging). It NEVER preempts a running
@@ -358,7 +360,7 @@ LOWCPU LANE (0.4.0)
   Declare with --weight lowcpu; nothing moves there on its own.
   SEATS. Two (holder-lowcpu.lock, holder-lowcpu2.lock; tickets in queue-lowcpu/), FIFO with urgent
   first; --class has no effect. It runs beside the heavy and light lanes. Admission goes through the
-  light lane's gate (free memory and the heavy job's swap growth, same SLOT_LIGHT_* settings): a gated
+  light lane's gate (free memory, the heavy job's swap growth and Linux memory pressure): a gated
   job waits WITHOUT a seat. It gives up waiting after SLOT_LOAD_MAX_SECONDS too, but counted from
   when the gate first closes on the job and only while the gate is what it waits for, so a long wait
   for a seat does not use the limit up. No foreign-process check. A nested `slot run` inside a
@@ -2428,8 +2430,8 @@ def heavy_swap_growth(st):
 
 def light_gate_reason(limit, min_free, noted):
     """None when the gate is open, else a short reason. A failing probe fails OPEN (noted once).
-    Since 2026-12-10 the gate looks at memory, not load: free memory and the running heavy job's swap
-    growth. The load test returns only with SLOT_LIGHT_LOAD_CHECK=1 (one push whose hook runs a big
+    Since 2026-12-10 the gate looks at memory, not load: free memory, the running heavy job's swap
+    growth and, on Linux, the memory pressure level. The load test returns only with SLOT_LIGHT_LOAD_CHECK=1 (one push whose hook runs a big
     typecheck alone drives the load average to 50-70, so load said little about room for a lint)."""
     if os.environ.get('SLOT_LIGHT_LOAD_CHECK') == '1':
         try:
@@ -2452,6 +2454,16 @@ def light_gate_reason(limit, min_free, noted):
         if 'mem' not in noted:
             noted.add('mem')
             say('light gate: memory probe failed (%s) - failing open' % e)
+    # Linux: the swap growth above leaves zram out, so real stalls are read from the pressure level.
+    if IS_LINUX:
+        try:
+            level = probe_mem_pressure()
+            if level > 1:
+                return 'memory pressure %s (%d)' % (MEM_LEVEL_NAMES.get(level, 'not normal'), level)
+        except ProbeError as e:
+            if 'pressure' not in noted:
+                noted.add('pressure')
+                say('light gate: memory pressure probe failed (%s) - failing open' % e)
     return None
 
 
