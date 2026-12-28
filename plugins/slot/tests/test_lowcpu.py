@@ -16,7 +16,6 @@ import os
 import sys
 import time
 import unittest
-from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # import the harness from THIS folder only
 import test_slot_v2_light2 as base  # noqa: E402
@@ -36,6 +35,12 @@ CHURN = ('import os, subprocess, sys, time\n'
          '    subprocess.call([sys.executable, "-S", "-c",\n'
          '                     "import time\\nt = time.process_time()\\n'
          'while time.process_time() - t < 0.1: pass"])\n')
+# Uses one core until the file `<flag>.calm` appears, then only waits for its flag file.
+BUSY_THEN_CALM = ('import os, sys, time\n'
+                  't = time.time()\n'
+                  'while not os.path.exists(sys.argv[1] + ".calm") and time.time() - t < 60:\n'
+                  '    for i in range(100000): pass\n'
+                  'while not os.path.exists(sys.argv[1]): time.sleep(0.1)\n')
 
 
 class LowCpu(base.SlotTestCase):
@@ -313,6 +318,17 @@ class TestGuard(LowCpu):
             self.release(ident)
         self.finish_all(a, b, h, w)
 
+    def test_23_the_mark_clears_and_the_lane_opens_when_the_job_calms_down(self):
+        a = self.py_job('B', BUSY_THEN_CALM)
+        self.wait_text(self.err_path('B'), r"lowcpu job 'B' is using the processor")
+        w = self.low('W')
+        self.waits('W', r"no new lowcpu job starts")
+        self.release('B.calm')
+        self.wait_event('S', 'W', timeout=20)
+        self.release('W')
+        self.release('B')
+        self.finish_all(a, w)
+
     def test_24_a_busy_parent_does_not_hold_back_its_own_nested_heavy_job(self):
         """P keeps the processor busy and its child queues a heavy job without SLOT_HELD."""
         code = ('import os, subprocess, sys, time\n'
@@ -523,43 +539,15 @@ class TestGuardUnit(LowCpuUnit):
         of the two heavy places: one heavy job starts beside it, a second waits."""
         self.env(SLOT_HEAVY_MAX='2')
         self.low('B', cpu_busy=True, cpu_pct=95.0)
-        self.ticket('H1', uses='host')
+        h1 = self.ticket('H1', uses='host')
         self.assertEqual(self.heavy()['chosen']['label'], 'H1')
-        os.close(self.fds.pop())                                 # H1 starts
-        self.seat('H1', uses='host')
+        self.start(h1, 'H1', uses='host')
         self.assertTrue(self.lc()['holders'][0]['cpu_busy'])
         self.ticket('H2', uses='host')
         d = self.heavy()
         self.assertIsNone(d['chosen'])
         self.assertRegex(d['reason'], r"the lowcpu job 'B' is using the processor: it counts as a heavy job "
                                       r"\(heavy_max=2")
-
-    def test_23_the_mark_clears_and_the_lane_opens_when_the_job_calms_down(self):
-        """Replaces TestGuard.test_23 (end to end): the processor guard marks a job that uses the CPU
-        and clears the mark once it calms down; while marked no lowcpu job joins it, after that the
-        free seat opens."""
-        clock = [100.0]
-        tables = [{10: (1, 0, float(i))} for i in range(3)] + [{10: (1, 0, 2.0)}] * 3   # busy, then calm
-
-        class Time(object):
-            monotonic = staticmethod(lambda: clock[0])
-        with mock.patch.object(self.m, 'time', Time), mock.patch.object(self.m, 'IS_LINUX', False), \
-                mock.patch.object(self.m, 'cpu_stats', lambda: tables.pop(0)):
-            guard = self.m.CpuGuard(10)
-            guard.window, guard.every = 2.0, 1.0
-            marks = []
-            for _ in range(6):
-                guard.tick()
-                marks.append(guard.busy)
-                clock[0] += 1.0
-        self.assertEqual(marks, [False, False, True, True, False, False])
-        h = self.low('B', cpu_busy=True, cpu_pct=100.0)
-        w = self.ticket('W', lane='lowcpu')
-        self.assertEqual(self.eligible(), [])
-        self.assertIn('no new lowcpu job starts', self.wait_line(w))
-        h.update(cpu_busy=False, cpu_pct=0.0)                    # the wrapper clears the mark
-        self.m.atomic_write_json(self.st.lowcpu.seats[0].holderpath, h)
-        self.assertEqual(self.eligible(), ['W'])
 
 
 if __name__ == '__main__':
