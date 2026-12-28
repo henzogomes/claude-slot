@@ -1087,5 +1087,39 @@ class Wrapper(unittest.TestCase):
         finally:
             end_owner(owner)
 
+
+from unittest import mock  # noqa: E402
+
+
+class WatchFollowsBgSessionUnit(SessionsFolder, unittest.TestCase):
+    """WatchFollowsBgSession tests on a test clock instead of real waits."""
+
+    def test_a_bg_file_written_after_a_second_is_found(self):
+        """Replaces WatchFollowsBgSession.test_a_bg_file_written_after_a_second_is_found (which
+        slept 1 s): the owner is missing, inside its grace; a bg session file written a second later
+        (on the watch's clock) is still found and followed."""
+        clock = [0.0]
+
+        class Clock(object):
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def monotonic(self):
+                return time.monotonic() + clock[0]
+        with mock.patch.object(m, 'time', Clock()):
+            owner, w = self.watch(grace=5.0)
+            self.lose(owner)
+            self.assertFalse(w.check(force=True))
+            clock[0] += 1.0
+            bg = self.live()
+            write_session(self.dir, bg.pid, 'bg', self.proj)
+            self.assertFalse(w.check(force=True))
+            self.assertEqual(w.moved_to, bg.pid)
+
+
+for _n in ('setUp', 'tearDown', 'watch', 'lose'):
+    setattr(WatchFollowsBgSessionUnit, _n, WatchFollowsBgSession.__dict__[_n])
+
+
 if __name__ == '__main__':
     unittest.main()

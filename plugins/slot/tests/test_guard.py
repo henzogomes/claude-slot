@@ -407,5 +407,28 @@ class Hook(unittest.TestCase):
         self.assertIn('additionalContext', out['hookSpecificOutput'])
 
 
+
+# ------------------------------------------------------------------------------ in-process twins
+sys.path.insert(0, HERE)   # the shared harness, from THIS folder only
+import io  # noqa: E402
+from unittest import mock  # noqa: E402
+import slot_inproc  # noqa: E402
+
+
+class HookUnit(slot_inproc.InProcess):
+    def test_silent_cases(self):
+        """Replaces Hook.test_silent_cases (one hook process per command): the guard's own main(),
+        run in this process on the same commands, says nothing and logs nothing for them."""
+        for cmd in NOT_HEAVY + ['slot run -- pytest']:
+            payload = json.dumps({'session_id': 'sess-1', 'cwd': '/w', 'hook_event_name': 'PreToolUse',
+                                  'tool_name': 'Bash', 'tool_input': {'command': cmd}})
+            out = io.StringIO()
+            with mock.patch.object(g, 'load_slot', lambda path: m), \
+                    mock.patch('sys.stdin', io.StringIO(payload)), mock.patch('sys.stdout', out):
+                code = g.main([GUARD, SLOT])
+            self.assertEqual((code or 0, out.getvalue()), (0, ''), cmd)
+            self.assertFalse(os.path.exists(os.path.join(self.state, 'guard.jsonl')), cmd)
+
+
 if __name__ == '__main__':
     unittest.main()

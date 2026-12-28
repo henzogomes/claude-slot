@@ -536,5 +536,106 @@ class TestGateAndInvariants(Light2):
             self.assertIn(word, out)
 
 
+
+# ------------------------------------------------------------------------------ in-process twins
+# The light seat decisions above, checked in this process against the state files wrappers write
+# (slot_inproc.py). Each test has the name of the end-to-end test it replaced.
+
+import slot_inproc  # noqa: E402
+
+
+class Light2Unit(slot_inproc.InProcess):
+    ENV = dict(slot_inproc.InProcess.ENV, SLOT_FAKE_LOAD='1', SLOT_FAKE_MEM_PRESSURE='1',
+               SLOT_PAIR_LOAD_MAX='11', SLOT_HEAVY_MAX='1', SLOT_PARK_POLL='0.2')
+
+    def eligible(self, lane='light'):
+        return [t['label'] for t in self.light(lane)['eligible']]
+
+    def lt(self):
+        return self.status()['lanes']['light']
+
+    def wait_line(self, ticket_path, lane='light'):
+        """What a waiting wrapper says about this ticket after its first look at the queue."""
+        with self.quiet(), self.assertRaises(self.m.WaitTimeout):
+            self.m.wait_turn_light(self.st, ticket_path, time.time() + 0.05, lambda s, d: None,
+                                   None, lane=self.st.lane(lane))
+        return self.said
+
+
+class TestTwoLightSeatsUnit(Light2Unit):
+    def test_02_a_third_light_job_waits(self):
+        """Replaces TestTwoLightSeats.test_02 (end to end): with both light seats taken a third light
+        job waits and says why; it takes the first seat that frees."""
+        self.seat('L1', lane='light', n=1, age=2.0)
+        self.seat('L2', lane='light', n=2, age=1.0)
+        l3 = self.ticket('L3', lane='light')
+        d = self.light()
+        self.assertEqual((d['eligible'], d['reason']), ([], '2 light jobs running (max 2)'))
+        self.assertRegex(self.wait_line(l3), r"queued #1 \(0 ahead\) \[light lane\] behind 'L1' running \d+s and "
+                                             r"'L2' running \d+s \(waiting: 2 light jobs running \(max 2\)\)")
+        self.assertEqual(self.lt()['waiting'], '2 light jobs running (max 2)')
+        self.end_seat('light', 1)
+        d = self.light()
+        self.assertEqual(([t['label'] for t in d['eligible']], [x.n for x in d['free']]), (['L3'], [1]))
+
+    def test_03_one_heavy_plus_two_light_run_together(self):
+        """Replaces TestTwoLightSeats.test_03 (end to end): a heavy job and two light jobs run at once;
+        the heavy lane still takes one job at a time."""
+        self.seat('H')
+        self.ticket('L1', lane='light', age=0.2)
+        self.ticket('L2', lane='light', age=0.1)
+        self.assertEqual(self.eligible(), ['L1', 'L2'])
+        os.close(self.fds.pop(-2))                               # L1 starts
+        self.seat('L1', lane='light', n=1)
+        self.assertEqual(self.eligible(), ['L2'])                # beside H and L1
+        os.close(self.fds.pop(-2))                               # L2 starts
+        self.seat('L2', lane='light', n=2)
+        self.ticket('H2')
+        self.assertIsNone(self.heavy()['chosen'])
+        data = self.status()
+        self.assertEqual((data['lanes']['heavy']['running'], data['lanes']['light']['running']), (1, 2))
+
+    def test_04a_light_max_file_restores_single_light(self):
+        """Replaces TestTwoLightSeats.test_04a (end to end): light_max=1 in the file closes the second
+        light seat; without the file the second job starts."""
+        self.seat('L1', lane='light')
+        self.write_state('light_max', '1\n')
+        self.ticket('L2', lane='light')
+        d = self.light()
+        self.assertEqual(d['eligible'], [])
+        self.assertIn('light_max=1, file ', d['reason'])
+        lt = self.lt()
+        self.assertEqual((lt['light_max'], lt['running']), (1, 1))
+        self.assertIn('a light job is running (light_max=1, file ', lt['waiting'])
+        self.assertIn('light max 1 (file ', self.status_text(verbose=True))
+        os.unlink(os.path.join(self.state, 'light_max'))
+        self.assertEqual(self.eligible(), ['L2'])
+
+
+class TestGateAndInvariantsUnit(Light2Unit):
+    def test_10b_gate_timer_counts_from_queue_time_so_waits_do_not_stack(self):
+        """Replaces TestGateAndInvariants.test_10b (end to end): only the head asks the light gate, and
+        its give-up timer counts from its queue time, so a job that waited behind others gives up the
+        gate at once instead of starting a new SLOT_LOAD_MAX_SECONDS wait."""
+        self.env(SLOT_LOAD_MAX_SECONDS='2', SLOT_LIGHT_LOAD_MAX='5', SLOT_LIGHT_GATE_POLL='0.2',
+                 SLOT_FAKE_LOAD='99', SLOT_FAKE_MEM_FREE_PCT='80', SLOT_LIGHT_MAX='1')
+        now = time.time()
+        self.ticket('G0', lane='light', age=0.3)
+        g1 = self.ticket('G1', lane='light', age=0.2)
+        self.ticket('G2', lane='light', age=0.1)
+        self.assertEqual(self.eligible(), ['G0'])
+        gate1 = self.m.LightGate(now - 0.2, 'light')
+        with self.quiet(), self.assertRaises(self.m.WaitTimeout):
+            self.m.wait_turn_light(self.st, g1, time.time() + 0.1, lambda s, d: None, gate1)
+        self.assertIsNone(gate1.gated_since)                     # not the head: never asked the gate
+        fresh = self.m.LightGate(now, 'light')
+        with self.quiet():
+            self.assertFalse(fresh.open(now))                     # a new ticket waits for the gate
+            self.assertFalse(fresh.open(now + 1.9))
+            waited = self.m.LightGate(now - 2.5, 'light')         # queued 2.5 s ago: gives up at once
+            self.assertTrue(waited.open(now))
+        self.assertIn('LOADED', self.said)
+
+
 if __name__ == '__main__':
     unittest.main()

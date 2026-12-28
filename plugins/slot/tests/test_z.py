@@ -226,5 +226,38 @@ class Cli(unittest.TestCase):
         self.assertEqual(self._order(env, b_age=1.5), ['A', 'B-long', 'C-short'])
 
 
+
+# ------------------------------------------------------------------------------ in-process twins
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # the shared harness, from THIS folder only
+import slot_inproc  # noqa: E402
+
+
+class CliUnit(slot_inproc.InProcess):
+    ENV = dict(slot_inproc.InProcess.ENV, SLOT_SJF='1', SLOT_SJF_AGING='1')
+
+    def test_aging_restores_arrival_order(self):
+        """Replaces Cli.test_aging_restores_arrival_order (end to end): a ticket that has waited
+        SLOT_SJF_AGING seconds goes ahead of a shorter, younger one. Only time awake counts (a ticket
+        with queued_mono); a ticket without it (written before queued_mono existed) ages by the wall
+        clock."""
+        self.seat('A')
+        self.ticket('B-long', est=300, age=1.5)
+        self.ticket('C-short', est=5, age=0.5)
+        self.assertEqual(self.order(), ['B-long', 'C-short'])
+        self.end_seat()
+        self.assertEqual(self.heavy()['chosen']['label'], 'B-long')
+        self.env(SLOT_SJF_AGING='600')                           # not aged: shortest first
+        self.assertEqual(self.order(), ['C-short', 'B-long'])
+
+    def test_aging_counts_only_time_awake(self):
+        """Sleep-aware aging (with queued_mono): 1.5 s in the queue, 1.0 s of it asleep, is 0.5 s of
+        waiting, so the shorter job still goes first; without queued_mono the wall clock counts."""
+        self.ticket('B-slept', est=300, age=1.5, asleep=1.0)
+        self.ticket('C-short', est=5, age=0.4)
+        self.assertEqual(self.order(), ['C-short', 'B-slept'])
+        self.ticket('D-old', est=300, age=1.5, mono=False)
+        self.assertEqual(self.order(), ['D-old', 'C-short', 'B-slept'])
+
+
 if __name__ == '__main__':
     unittest.main()

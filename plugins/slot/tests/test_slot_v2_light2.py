@@ -1031,5 +1031,297 @@ class TestSlotV2(SlotTestCase):
             self.assertIn(word, out)
 
 
+
+# ------------------------------------------------------------------------------ in-process twins
+# The queue decisions above, checked in this process against the state files a wrapper writes
+# (slot_inproc.py): same scenario, same assertions on the decision, without waiting for polls.
+# Each test has the name of the end-to-end test it replaced and names it in its docstring.
+
+import slot_inproc  # noqa: E402
+
+
+class TestInProcessFormat(unittest.TestCase):
+    def test_unit_tickets_and_holders_match_what_slot_run_writes(self):
+        """The in-process tests write tickets and holder records with slot_inproc's fields. Those
+        must be the fields a real `slot run` writes, or the unit tests would check a stale shape."""
+        m = slot_inproc.slot_module()
+        tmp = tempfile.mkdtemp(prefix='slotfmt-')
+        state, flag = os.path.join(tmp, 'state'), os.path.join(tmp, 'go')
+        env = dict((k, v) for k, v in os.environ.items()
+                   if not k.startswith('SLOT_') and k not in ('CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID'))
+        env.update(SLOT_STATE_DIR=state, SLOT_SKIP_FOREIGN_CHECK='1', SLOT_LOAD_MAX_SECONDS='0',
+                   SLOT_QUEUE_POLL='0.05', SLOT_METER='0', SLOT_KEEP_AWAKE='0', SLOT_AUTO_LIGHT='0',
+                   SLOT_RULES=os.path.join(tmp, 'no-rules.json'))
+        ps = []
+        try:
+            ps.append(subprocess.Popen([SLOT, 'run', '--label', 'H', '--', 'sh', '-c',
+                                        'while [ ! -e "$0" ]; do sleep 0.05; done', flag], env=env,
+                                       stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            holder_path = os.path.join(state, 'holder.json')
+            end = time.time() + 15
+            while time.time() < end and (slot_inproc.read_json(holder_path) or {}).get('preflight') is not False:
+                time.sleep(0.02)
+            ps.append(subprocess.Popen([SLOT, 'run', '--label', 'W', '--', 'true'], env=env,
+                                       stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            qdir = os.path.join(state, 'queue')
+            names = []
+            while time.time() < end and not names:
+                names = [n for n in os.listdir(qdir) if n.endswith('.json')] if os.path.isdir(qdir) else []
+                time.sleep(0.02)
+            with open(os.path.join(qdir, names[0])) as f:
+                real_ticket = json.load(f)
+            with open(holder_path) as f:
+                real_holder = json.load(f)
+        finally:
+            open(flag, 'w').close()
+            for p in ps:
+                try:
+                    p.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+            shutil.rmtree(tmp, ignore_errors=True)
+        made_ticket = slot_inproc.ticket_fields(m, 'W', 'heavy', 1.0, 1.0, '/')
+        made_holder = slot_inproc.holder_fields(m, 'H', 'heavy', 1, 1.0, 1.0, '/')
+        self.assertEqual(sorted(made_ticket), sorted(real_ticket))
+        self.assertEqual(sorted(made_holder), sorted(real_holder))
+        for k in ('class', 'weight', 'urgent', 'uses', 'uses_src', 'v', 'weight_src', 'locks'):
+            self.assertEqual(made_ticket[k], real_ticket[k], k)
+        for k in ('class', 'weight', 'urgent', 'lane', 'uses', 'uses_src', 'seat', 'v', 'preflight'):
+            self.assertEqual(made_holder[k], real_holder[k], k)
+
+
+class TestSlotUnit(slot_inproc.InProcess):
+    def test_06a_batch_yields_to_later_gate(self):
+        """Replaces TestSlot.test_06a (end to end): a young batch ticket sorts behind a later gate one."""
+        self.seat('H')
+        self.ticket('B', age=0.6, **{'class': 'batch'})
+        self.ticket('G', age=0.2)
+        self.assertEqual(self.order(), ['G', 'B'])
+        self.assertIsNone(self.heavy()['chosen'])                     # H still holds the seat
+        self.end_seat()
+        self.assertEqual(self.heavy()['chosen']['label'], 'G')
+
+    def test_06b_batch_is_promoted_by_aging(self):
+        """Replaces TestSlot.test_06b (end to end): past SLOT_BATCH_MAX_WAIT a batch ticket keeps its
+        place in arrival order."""
+        self.env(SLOT_BATCH_MAX_WAIT='1')
+        self.seat('H')
+        self.ticket('B', age=1.5, **{'class': 'batch'})
+        self.ticket('G', age=1.1)
+        q = self.queue()
+        self.assertEqual([(t['label'], t['_promoted']) for t in q], [('B', True), ('G', False)])
+        self.end_seat()
+        self.assertEqual(self.heavy()['chosen']['label'], 'B')
+
+    def test_07b_bogus_slot_held_is_ignored(self):
+        """Replaces TestSlot.test_07b (end to end): a SLOT_HELD that names no live holder is not
+        re-entrant (the job queues like any other)."""
+        h = self.seat('H')
+        for held in ('nonsense', '%s:deadbeefdeadbeef' % self.st.hash, 'otherhash0000:%s' % h['token']):
+            self.env(SLOT_HELD=held)
+            self.assertFalse(self.m.nested_ok(self.st), held)
+        self.env(SLOT_HELD='%s:%s' % (self.st.hash, h['token']))     # the holder's own token is
+        self.assertTrue(self.m.nested_ok(self.st))
+
+
+class TestSlotV2Unit(slot_inproc.InProcess):
+    ENV = dict(slot_inproc.InProcess.ENV, SLOT_LIGHT_MAX=os.environ.get('V2_LIGHT_MAX', '1'))
+    GATE = dict(SLOT_LOAD_MAX_SECONDS='600', SLOT_LIGHT_LOAD_MAX='5', SLOT_LIGHT_MEM_FREE_PCT='15',
+                SLOT_LIGHT_GATE_POLL='0.2', SLOT_FAKE_LOAD='0.1', SLOT_FAKE_MEM_FREE_PCT='80',
+                SLOT_FAKE_MEM_PRESSURE='1')
+
+    def gate(self, queued_at, lane='light', **kv):
+        self.env(**dict(self.GATE, **kv))
+        return self.m.LightGate(queued_at, lane)
+
+    def test_d2_gate_gives_up_after_load_max_seconds(self):
+        """Replaces TestSlotV2.test_d2 (end to end): the light gate stays closed until
+        SLOT_LOAD_MAX_SECONDS, then lets the job through with a LOADED line."""
+        t0 = time.time()
+        g = self.gate(t0, SLOT_FAKE_LOAD='99', SLOT_LOAD_MAX_SECONDS='2')
+        with self.quiet():
+            self.assertFalse(g.open(t0))
+            self.assertFalse(g.open(t0 + 1.9))
+        self.assertRegex(self.said, r'slot: light lane gated: load 99\.0 >= 5\.0')
+        self.assertNotIn('LOADED', self.said)
+        with self.quiet():
+            self.assertTrue(g.open(t0 + 2.0))
+        self.assertRegex(self.said, r'slot: LOADED: .*load 99\.0 >= 5\.0.*proceeding')
+
+    def test_d9_light_queue_head_is_gated_and_others_wait_behind_it(self):
+        """Replaces TestSlotV2.test_d9 (end to end): only the head of the light queue asks the gate;
+        the ticket behind it waits without asking, and nobody holds a seat meanwhile."""
+        g1 = self.ticket('G1', lane='light', age=0.5)
+        g2 = self.ticket('G2', lane='light', age=0.1)
+        d = self.light()
+        self.assertEqual([t['label'] for t in d['eligible']], ['G1'])
+        gate1 = self.gate(time.time(), SLOT_FAKE_LOAD='99')
+        with self.quiet():
+            self.assertFalse(gate1.open(time.time()))
+        self.assertEqual(self.light()['running'], [])                 # gated: no seat held
+        gate2 = self.m.LightGate(time.time(), 'light')
+        with self.quiet(), self.assertRaises(self.m.WaitTimeout):
+            self.m.wait_turn_light(self.st, g2, time.time() + 0.1, lambda s, d: None, gate2)
+        self.assertIsNone(gate2.gated_since)                          # G2 never asked the gate
+        self.env(SLOT_FAKE_LOAD='0.1')
+        with self.quiet():
+            self.assertTrue(gate1.open(time.time() + 1))
+        self.assertTrue(g1 and g2)
+
+    def test_d11_default_light_load_max_is_the_core_count(self):
+        """Replaces TestSlotV2.test_d11 (end to end): without SLOT_LIGHT_LOAD_MAX the light gate's
+        load limit is the core count."""
+        cores = os.cpu_count() or 4
+        t0 = time.time()
+        g = self.gate(t0, SLOT_FAKE_LOAD='100000', SLOT_LOAD_MAX_SECONDS='1', SLOT_LIGHT_LOAD_MAX=None)
+        self.assertEqual(g.limit, float(cores))
+        with self.quiet():
+            self.assertFalse(g.open(t0))
+            self.assertTrue(g.open(t0 + 1.0))                          # gives up after 1 s
+        self.assertIn('slot: light lane gated: load 100000.0 >= %.1f' % cores, self.said)
+        g = self.gate(t0, SLOT_FAKE_LOAD='%.1f' % (cores - 0.5), SLOT_LIGHT_LOAD_MAX=None)
+        with self.quiet():
+            self.assertTrue(g.open(t0))                                # just under: open
+        self.assertNotIn('gated', self.said)
+
+    def test_e1_urgent_order_in_heavy_lane_incl_batch_aging(self):
+        """Replaces TestSlotV2.test_e1 (end to end): urgent tickets first (in arrival order, batch or
+        not), then an aged batch ticket in its arrival place; nothing preempts the holder."""
+        self.env(SLOT_BATCH_MAX_WAIT='1')
+        self.seat('H')
+        self.ticket('A', age=3.0)
+        self.ticket('C', age=2.5, **{'class': 'batch'})                # aged: promoted
+        self.ticket('G', age=0.5)
+        self.ticket('U1', age=0.3, urgent=True, **{'class': 'batch'})
+        self.ticket('U2', age=0.1, urgent=True)
+        data = self.status()
+        self.assertEqual([(q['label'], q['urgent']) for q in data['queue']],
+                         [('U1', True), ('U2', True), ('A', False), ('C', False), ('G', False)])
+        self.assertIn('URGENT', self.status_text(verbose=True))
+        self.assertIsNone(self.heavy()['chosen'])                     # H keeps its seat
+        self.end_seat()
+        self.assertEqual(self.heavy()['chosen']['label'], 'U1')
+
+    def test_e2_urgent_order_in_light_lane_and_no_preemption(self):
+        """Replaces TestSlotV2.test_e2 (end to end): the light lane is FIFO with urgent first, the
+        class ignored; nothing preempts the light holder; the heavy lane is untouched."""
+        self.seat('L0', lane='light')
+        self.ticket('L1', lane='light', age=0.4)
+        self.ticket('L2', lane='light', age=0.3)
+        self.ticket('L3', lane='light', age=0.2, urgent=True)
+        self.ticket('L4', lane='light', age=0.1, urgent=True)
+        data = self.status()
+        self.assertEqual([(q['label'], q['urgent']) for q in data['lanes']['light']['queue']],
+                         [('L3', True), ('L4', True), ('L1', False), ('L2', False)])
+        self.assertEqual(data['queue'], [])
+        self.assertEqual(self.light()['eligible'], [])                # L0 keeps its seat
+        self.end_seat('light')
+        self.assertEqual([t['label'] for t in self.light()['eligible']], ['L3'])
+
+    def test_f2_quick_light_job_and_long_heavy_job_are_not_flagged(self):
+        """Replaces TestSlotV2.test_f2 (end to end): a light job that ends within
+        SLOT_LIGHT_MAX_SECONDS is logged without overrun, and a heavy job is never flagged
+        LIGHT-OVERRUN, however long it runs. The light job is a real `true`, run by `slot run` in
+        this process."""
+        self.env(SLOT_LIGHT_MAX_SECONDS='1')
+        with self.quiet():
+            self.assertEqual(self.m.main(['run', '--weight', 'light', '--label', 'Q', '--', 'true']), 0)
+        with open(self.st.logpath) as f:
+            recs = [json.loads(x) for x in f]
+        self.assertEqual([(r['label'], r['lane'], r['overrun']) for r in recs], [('Q', 'light', False)])
+        self.seat('H', age=1.5)                                       # longer than the light limit
+        data = self.status()
+        self.assertFalse(data['lanes']['heavy']['holder']['overrun'])
+        self.assertFalse(data['lanes']['light']['overrun'])
+        self.assertNotIn('LIGHT-OVERRUN', self.status_text(verbose=True))
+        self.seat('L', lane='light', age=1.5)                         # a light one is flagged
+        self.assertTrue(self.status()['lanes']['light']['overrun'])
+
+    def test_g_status_json_has_lanes_and_legacy_top_level(self):
+        """Replaces TestSlotV2.test_g (end to end): `slot status --json` keeps the v1 top-level keys
+        (the heavy lane) beside the lanes, each lane with its own holder and queue."""
+        self.seat('H', est=99)
+        self.ticket('W', **{'class': 'batch'})
+        self.seat('LH', lane='light')
+        self.ticket('LW', lane='light', urgent=True)
+        data = self.status()
+        self.assertEqual(set(data), {'holder', 'queue', 'overdue', 'state_dir', 'lanes', 'locks', 'version', 'stale_hooks'})
+        self.assertEqual(set(data['lanes']), {'heavy', 'light', 'lowcpu'})
+        self.assertTrue(set(data['lanes']['heavy']) >= {'holder', 'queue', 'overdue'})
+        self.assertTrue(set(data['lanes']['light']) >= {'holder', 'queue', 'overrun'})
+        self.assertEqual(data['holder'], data['lanes']['heavy']['holder'])
+        self.assertEqual(data['queue'], data['lanes']['heavy']['queue'])
+        self.assertEqual((data['holder']['label'], data['holder']['pid'], data['holder']['weight'],
+                          data['holder']['lane']), ('H', os.getppid(), 'heavy', 'heavy'))
+        self.assertEqual([(q['label'], q['class']) for q in data['queue']], [('W', 'batch')])
+        for k in ('label', 'class', 'pid', 'cwd', 'cmd', 'age_s', 'started_at', 'token'):
+            self.assertIn(k, data['holder'])
+        light = data['lanes']['light']
+        self.assertEqual((light['holder']['label'], light['holder']['weight'], light['holder']['lane']),
+                         ('LH', 'light', 'light'))
+        self.assertEqual([(q['label'], q['urgent'], q['weight']) for q in light['queue']],
+                         [('LW', True, 'light')])
+        out = self.status_text(verbose=True)
+        for s in ("holder: 'H'", "light holder: 'LH'", 'light queue: 1 waiting', "'LW'"):
+            self.assertIn(s, out)
+        for fd in self.fds:
+            os.close(fd)
+        self.fds = []
+        idle = self.status()
+        self.assertEqual((idle['holder'], idle['queue'], idle['lanes']['light']['holder'],
+                          idle['lanes']['light']['queue']), (None, [], None, []))
+
+    def test_h1_hand_written_v1_holder_json_is_honoured(self):
+        """Replaces TestSlotV2.test_h1 (end to end): a v1 holder record (no weight, lane or uses) is
+        the heavy holder: it blocks heavy jobs, not light ones, and its token is re-entrant."""
+        self.raw_seat(slot_inproc.v1_holder_fields(time.time() - 1))
+        data = self.status()
+        self.assertEqual((data['holder']['label'], data['holder']['weight'], data['holder']['lane']),
+                         ('old-holder', 'heavy', 'heavy'))
+        self.assertEqual(data['lanes']['heavy']['holder']['label'], 'old-holder')
+        self.assertIsNone(data['lanes']['light']['holder'])
+        self.ticket('N')
+        self.ticket('L', lane='light')
+        self.assertIsNone(self.heavy()['chosen'])                     # new heavy: blocked by it
+        self.assertEqual([t['label'] for t in self.light()['eligible']], ['L'])   # light: not blocked
+        self.env(SLOT_HELD='%s:oldtoken' % self.st.hash)               # v1 token = re-entrant
+        self.assertTrue(self.m.nested_ok(self.st))
+        self.end_seat()                                               # old holder goes away
+        self.assertEqual(self.heavy()['chosen']['label'], 'N')
+
+    def test_h2_hand_written_v1_ticket_is_honoured_in_the_heavy_queue(self):
+        """Replaces TestSlotV2.test_h2 (end to end): a v1 ticket (no weight, urgent, uses, v) waits in
+        the heavy queue in arrival order; an urgent job outranks it; once its owner is gone it is
+        pruned."""
+        self.raw_ticket(slot_inproc.v1_ticket_fields(time.time() - 1))
+        data = self.status()
+        self.assertEqual(len(data['queue']), 1)
+        q = data['queue'][0]
+        self.assertEqual((q['label'], q['class'], q['weight'], q['urgent']), ('old-ticket', 'gate', 'heavy', False))
+        self.assertEqual(data['lanes']['light']['queue'], [])
+        self.ticket('N')                                              # sorts BEHIND the old ticket
+        self.assertEqual(self.order(), ['old-ticket', 'N'])
+        self.assertEqual(self.heavy()['chosen']['label'], 'old-ticket')
+        self.ticket('U', urgent=True)                                 # urgent outranks it
+        self.assertEqual(self.order(), ['U', 'old-ticket', 'N'])
+        os.close(self.fds.pop(0))                                     # its owner is gone: pruned
+        self.assertEqual(self.order(), ['U', 'N'])
+        self.assertEqual(len(os.listdir(self.st.heavy.queue)), 2)
+
+    def test_k2_light_job_does_not_wait_for_heavy_holder_or_heavy_waiters(self):
+        """Replaces TestSlotV2.test_k2 (end to end): `--weight light` goes to the light lane (heavy is
+        the default), which neither a heavy holder nor heavy waiters block."""
+        self.assertEqual(self.m.build_parser().parse_args(['run', '--label', 'x']).weight, 'heavy')
+        self.assertIs(self.st.lane('light'), self.st.light)
+        self.seat('H')
+        self.ticket('W1', age=0.3)
+        self.ticket('W2', age=0.2)
+        self.ticket('L', lane='light', age=0.1)
+        self.assertEqual([t['label'] for t in self.light()['eligible']], ['L'])
+        self.assertIsNone(self.heavy()['chosen'])
+        self.assertEqual(self.order(), ['W1', 'W2'])
+
+
 if __name__ == '__main__':
     unittest.main()

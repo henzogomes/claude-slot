@@ -454,5 +454,84 @@ class Rules(unittest.TestCase):
             self.assertEqual(said.count('\n'), 1, bad)
 
 
+
+# ------------------------------------------------------------------------------ in-process twins
+sys.path.insert(0, HERE)   # the shared harness, from THIS folder only
+import io  # noqa: E402
+from unittest import mock  # noqa: E402
+import slot_inproc  # noqa: E402
+
+
+class HookUnit(slot_inproc.InProcess):
+    """The browser-lock hook's own main(), run in this process with bin/slot loaded once."""
+
+    def setUp(self):
+        slot_inproc.InProcess.setUp(self)
+        loader = importlib.machinery.SourceFileLoader('browser_lock_hook', HOOK)
+        spec = importlib.util.spec_from_loader('browser_lock_hook', loader)
+        self.bl = importlib.util.module_from_spec(spec)
+        loader.exec_module(self.bl)
+        self.sessions = os.path.join(self.tmp, 'home', '.claude', 'sessions')
+        os.makedirs(self.sessions)
+        scan = os.path.join(self.tmp, 'daemons.txt')
+        open(scan, 'w').close()
+        self.rules = os.path.join(self.tmp, 'rules.json')
+        self.env(HOME=os.path.join(self.tmp, 'home'), SLOT_CLAUDE_SESSIONS_DIR=self.sessions,
+                 SLOT_DAEMON_SCAN_FILE=scan, SLOT_OWNER_POLL='0.2', SLOT_OWNER_GRACE='0',
+                 SLOT_RULES=self.rules)
+
+    def owner(self, name):
+        p = subprocess.Popen(['sleep', '600'])
+        self.addCleanup(lambda: (p.poll() is None and os.kill(p.pid, signal.SIGKILL), p.wait()))
+        with open(os.path.join(self.sessions, '%d.json' % p.pid), 'w') as f:
+            json.dump({'pid': p.pid, 'cwd': os.path.join(self.tmp, 'project-' + name), 'kind': 'interactive',
+                       'name': name, 'sessionId': 'id-' + name}, f)
+        return p
+
+    def hook(self, event, tool, owner, clock=None):
+        payload = json.dumps({'session_id': 'id-a', 'cwd': self.tmp, 'hook_event_name': event,
+                              'tool_name': tool, 'tool_input': {}})
+        saved = dict(os.environ)
+        os.environ['CLAUDE_PID'] = str(owner.pid)
+        try:
+            with mock.patch.object(self.bl, 'load_slot', lambda path: self.m), \
+                    mock.patch('sys.stdin', io.StringIO(payload)), \
+                    mock.patch.object(self.m, 'time', clock or time), self.quiet():
+                return self.bl.main([HOOK, SLOT], {})
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+            os.chdir(self._cwd)
+
+    def holder(self):
+        for x in self.m.locks_status(self.st, time.time()):
+            if x['name'] == 'browser':
+                return x['holder']
+        return None
+
+    def test_max_hold_sets_the_lease_expiry(self):
+        """Replaces Hook.test_max_hold_sets_the_lease_expiry (end to end): the rules file's max_hold
+        sets the lease, and a later browser call renews it from that moment."""
+        a = self.owner('a')
+        with open(self.rules, 'w') as f:
+            json.dump({'browser_lock': {'max_hold': 300}}, f)
+        out = self.hook('PreToolUse', NAV, a)
+        self.assertIn('5m after the last browser call', out['hookSpecificOutput']['additionalContext'])
+        h = self.holder()
+        self.assertEqual(h['max_hold'], 300.0)
+        self.assertAlmostEqual(h['expires_at'] - h['acquired_at'], 300.0, delta=5)
+
+        class Later(object):                                     # 1.1 s later, without waiting
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def time(self):
+                return time.time() + 1.1
+        self.hook('PreToolUse', CLICK, a, clock=Later())         # a renewal moves the expiry
+        h2 = self.holder()
+        self.assertAlmostEqual(h2['expires_at'] - (time.time() + 1.1), 300.0, delta=5)
+        self.assertGreater(h2['expires_at'], h['expires_at'] + 1.0)
+
+
 if __name__ == '__main__':
     unittest.main()
