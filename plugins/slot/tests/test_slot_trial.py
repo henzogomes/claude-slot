@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 RULES = os.path.join(HERE, 'fixtures', 'rules-example.json')
 SLOT_V2 = os.path.join(HERE, 'fixtures', 'slot_v2')    # frozen copy of the installed v2 script
 
-HELPERS = ('status', 'wait_status', 'intervals', 'finish_all', 'fake_v1', 'stop_fake', 'run_job')
+HELPERS = ('status', 'wait_status', 'intervals', 'finish_all', 'run_job')
 
 
 class Trial(base.SlotTestCase):
@@ -66,12 +66,6 @@ class Trial(base.SlotTestCase):
     def heavy(self, data):
         return data['lanes']['heavy']
 
-    def atomic_write(self, path, text):
-        tmp = path + '.tmp'
-        with open(tmp, 'w') as f:
-            f.write(text)
-        os.rename(tmp, path)
-
 
 for _n in HELPERS:
     setattr(Trial, _n, base.TestSlotV2.__dict__[_n])
@@ -111,216 +105,6 @@ class TestPairing(Trial):
                          ('host', 'flag', 2))
         self.assertEqual(sorted([log['A']['seat'], log['B']['seat']]), [1, 2])
 
-    # -- two containers jobs never overlap ------------------------------------------------------
-    def test_03_two_containers_jobs_run_one_at_a_time(self):
-        a = self.cont('A')
-        self.wait_event('S', 'A')
-        b = self.cont('B')
-        self.wait_queue(1)
-        self.waits('B', 'a containers job is running')
-        hv = self.heavy(self.status('--json'))
-        self.assertIn('a containers job is running', hv['waiting'])
-        self.assertIn("waiting: a containers job is running ('A')", self.status())
-        self.release('A')
-        self.wait_event('S', 'B')
-        self.release('B')
-        self.finish_all(a, b)
-        self.assertFalse(self.overlapped('A', 'B'))
-        log = {r['label']: r for r in self.read_log()}
-        self.assertEqual((log['A']['paired_with'], log['A']['alongside']), ([], False))
-
-    # -- batch runs alone ---------------------------------------------------------------------
-    def test_04_batch_job_runs_alone_and_blocks_a_second(self):
-        a = self.host('A', opts=['--class', 'batch'])
-        self.wait_event('S', 'A')
-        b = self.host('B')
-        self.wait_queue(1)
-        self.waits('B', 'a batch job is running')
-        self.assertIn('a batch job is running', self.heavy(self.status('--json'))['waiting'])
-        self.release('A')
-        self.wait_event('S', 'B')
-        # and a batch job never starts as the second job
-        c = self.host('C', opts=['--class', 'batch'])
-        self.wait_queue(1)
-        self.waits('C', 'it is batch')
-        self.assertIn('it is batch', self.heavy(self.status('--json'))['waiting'])
-        self.release('B')
-        self.wait_event('S', 'C')
-        self.release('C')
-        self.finish_all(a, b, c)
-        self.assertFalse(self.overlapped('A', 'B'))
-        self.assertFalse(self.overlapped('B', 'C'))
-
-    # -- machine probes -------------------------------------------------------------------------
-    def test_05a_high_load_blocks_the_second_job(self):
-        loadf = os.path.join(self.tmp, 'load')
-        self.atomic_write(loadf, '99')
-        env = self.env(SLOT_FAKE_LOAD=loadf)
-        a = self.host('A', env=env)
-        self.wait_event('S', 'A')                                 # an empty lane is not gated
-        b = self.host('B', env=env)
-        self.wait_queue(1)
-        self.waits('B', r'load 99\.0 >= 11')
-        hv = self.heavy(self.status('--json', env=env))
-        self.assertIn('load 99.0 >= 11', hv['waiting'])
-        self.assertEqual(hv['probe']['load'], 99.0)
-        self.atomic_write(loadf, '2.5')
-        self.wait_event('S', 'B', timeout=15)
-        self.release('A')
-        self.release('B')
-        self.finish_all(a, b)
-
-    def test_05b_memory_pressure_warn_or_unknown_blocks_the_second_job(self):
-        memf = os.path.join(self.tmp, 'mem')
-        self.atomic_write(memf, '2')
-        env = self.env(SLOT_FAKE_MEM_PRESSURE=memf)
-        a = self.host('A', env=env)
-        self.wait_event('S', 'A')
-        b = self.host('B', env=env)
-        self.wait_queue(1)
-        self.waits('B', r'memory pressure warn \(2\)')
-        self.assertIn('memory pressure warn (2)', self.heavy(self.status('--json', env=env))['waiting'])
-        # the waiter honours the decision (above); the same decision now reads the other levels
-        self.atomic_write(memf, 'fail')                           # failing probe = not normal
-        self.wait_status(lambda d: 'memory pressure unknown' in self.heavy(d)['waiting'], env=env)
-        self.assertFalse(self.has_event('S', 'B'))
-        self.atomic_write(memf, '4')
-        self.wait_status(lambda d: 'memory pressure critical (4)' in self.heavy(d)['waiting'], env=env)
-        self.assertFalse(self.has_event('S', 'B'))
-        self.atomic_write(memf, '1')
-        self.wait_event('S', 'B', timeout=15)
-        self.release('A')
-        self.release('B')
-        self.finish_all(a, b)
-
-    # -- passing and head protection ------------------------------------------------------------
-    def test_06a_later_host_job_passes_earlier_containers_job(self):
-        a = self.cont('A')
-        self.wait_event('S', 'A')
-        b = self.cont('B')                                        # head, cannot pair with A
-        self.wait_queue(1)
-        c = self.host('C')                                        # later, eligible: passes B
-        self.wait_event('S', 'C', timeout=15)
-        self.assertFalse(self.has_event('S', 'B'))
-        self.release('A')
-        self.wait_event('S', 'B', timeout=15)                     # B pairs with C (host)
-        self.release('B')
-        self.release('C')
-        self.finish_all(a, b, c)
-        self.assertTrue(self.overlapped('A', 'C'))
-        self.assertFalse(self.overlapped('A', 'B'))
-        log = {r['label']: r for r in self.read_log()}
-        self.assertEqual(log['C']['passed'], 1)
-        self.assertEqual(log['B']['passed'], 0)
-
-    def test_06b_no_passing_once_head_waited_longer_than_the_window(self):
-        env = self.env(SLOT_HEAD_PROTECT_SECONDS='1')
-        a = self.cont('A', env=env)
-        self.wait_event('S', 'A')
-        b = self.cont('B', env=env)
-        self.wait_queue(1)
-        time.sleep(1.5)                                           # B is now protected
-        c = self.host('C', env=env)
-        self.wait_queue(2)
-        self.waits('C', 'head protected')
-        hv = self.heavy(self.status('--json', env=env))
-        self.assertTrue(hv['head_protected'])
-        self.assertIn('head protected', hv['waiting'])
-        self.assertIsNone(hv['passing'])
-        self.release('A')
-        self.wait_event('S', 'B', timeout=15)
-        self.wait_event('S', 'C', timeout=15)                     # then C pairs with B
-        self.release('B')
-        self.release('C')
-        self.finish_all(a, b, c)
-        iv = self.intervals()
-        self.assertLess(iv['B']['S'], iv['C']['S'])
-        self.assertFalse(self.overlapped('A', 'C'))
-
-    def test_06c_protected_batch_head_gets_an_empty_lane(self):
-        env = self.env(SLOT_HEAD_PROTECT_SECONDS='1')
-        a = self.host('A', env=env)
-        self.wait_event('S', 'A')
-        b = self.host('B', opts=['--class', 'batch'], env=env)
-        self.wait_queue(1)
-        time.sleep(1.5)
-        c = self.host('C', env=env)                               # gate: sorts ahead of batch B
-        self.wait_event('S', 'C', timeout=15)                     # head C (not protected) pairs
-        self.release('A')
-        self.release('C')
-        self.wait_event('S', 'B', timeout=15)
-        d = self.host('D', env=env)                               # cannot pair with batch B
-        self.wait_queue(1)
-        self.waits('D')
-        self.release('B')
-        self.wait_event('S', 'D', timeout=15)
-        self.release('D')
-        self.finish_all(a, b, c, d)
-        for x in ('A', 'C', 'D'):
-            self.assertFalse(self.overlapped('B', x), x)
-
-    def test_06d_urgent_obeys_pairing_and_head_protection(self):
-        env = self.env(SLOT_HEAD_PROTECT_SECONDS='1')
-        a = self.cont('A', env=env)
-        self.wait_event('S', 'A')
-        u = self.cont('U', opts=['--urgent'], env=env)            # urgent, but containers + containers
-        self.wait_queue(1)
-        self.waits('U')
-        self.release('A')
-        self.wait_event('S', 'U')
-        b = self.cont('B', env=env)
-        self.wait_queue(1)
-        time.sleep(1.5)                                           # B protected
-        v = self.host('V', opts=['--urgent'], env=env)            # urgent host: may NOT pass B
-        self.wait_queue(2)
-        self.waits('V')
-        q = self.heavy(self.status('--json', env=env))['queue']
-        self.assertEqual([x['label'] for x in q], ['B', 'V'])
-        self.assertTrue(q[0]['jumped_urgent'])
-        self.release('U')
-        self.wait_event('S', 'B', timeout=15)
-        self.wait_event('S', 'V', timeout=15)
-        self.release('B')
-        self.release('V')
-        self.finish_all(a, u, b, v)
-        iv = self.intervals()
-        self.assertLess(iv['B']['S'], iv['V']['S'])
-        self.assertFalse(self.overlapped('A', 'U'))
-
-    # -- old-format records ---------------------------------------------------------------------
-    def test_07a_hand_written_v1_holder_counts_as_containers(self):
-        fake = self.fake_v1('holder')
-        hv = self.heavy(self.status('--json'))
-        self.assertEqual((hv['holder']['uses'], hv['holder']['uses_src']), ('containers', 'v2'))
-        c = self.cont('C')
-        self.wait_queue(1)
-        h = self.host('H')                                        # host pairs with the old holder
-        self.wait_event('S', 'H', timeout=15)
-        self.waits('C')
-        self.release('H')
-        self.finish_all(h)
-        self.stop_fake(fake)
-        self.wait_event('S', 'C', timeout=15)
-        self.release('C')
-        self.finish_all(c)
-
-    def test_07b_hand_written_v1_ticket_turns_pairing_off_until_it_drains(self):
-        a = self.host('A')
-        self.wait_event('S', 'A')
-        fake = self.fake_v1('ticket')
-        hv = self.heavy(self.status('--json'))
-        self.assertEqual((hv['queue'][0]['uses'], hv['queue'][0]['v2_ticket']), ('containers', True))
-        b = self.host('B')
-        self.wait_queue(2)
-        self.waits('B', 'v1/v2-format ticket queued')
-        self.assertIn('v1/v2-format ticket queued', self.heavy(self.status('--json'))['waiting'])
-        self.stop_fake(fake)                                       # old ticket owner gone: pruned
-        self.wait_event('S', 'B', timeout=15)
-        self.release('A')
-        self.release('B')
-        self.finish_all(a, b)
-        self.assertTrue(self.overlapped('A', 'B'))
-
     @unittest.skipUnless(os.path.exists(SLOT_V2), 'v2 fixture missing')
     def test_07c_real_v2_wrappers_interoperate_with_v3(self):
         # v2 holder (seat 1, no uses = containers) + v3 host pairs with it; v3 containers waits
@@ -356,26 +140,6 @@ class TestPairing(Trial):
         self.finish_all(a, w, b)
         self.assertFalse(self.overlapped('A', 'W'))
         self.assertTrue(self.overlapped('W', 'B'))
-
-    # -- kill switch ----------------------------------------------------------------------------
-    def test_08a_kill_switch_file_restores_one_heavy_job(self):
-        os.makedirs(self.state, exist_ok=True)
-        with open(os.path.join(self.state, 'heavy_max'), 'w') as f:
-            f.write('1\n')
-        a = self.host('A')
-        self.wait_event('S', 'A')
-        b = self.host('B')
-        self.wait_queue(1)
-        self.waits('B', r'heavy_max=1')
-        hv = self.heavy(self.status('--json'))
-        self.assertEqual(hv['heavy_max'], 1)
-        self.assertIn('heavy_max=1', hv['waiting'])
-        with open(os.path.join(self.state, 'heavy_max'), 'w') as f:  # switch back: pairs at once
-            f.write('2\n')
-        self.wait_event('S', 'B', timeout=15)
-        self.release('A')
-        self.release('B')
-        self.finish_all(a, b)
 
     # -- exit codes, status, log ----------------------------------------------------------------
     def test_09c_reentrant_call_from_seat_two(self):

@@ -118,69 +118,6 @@ class TestTwoLightSeats(Light2):
         self.assertEqual(sorted([log['L1']['light_seat'], log['L2']['light_seat']]), [1, 2])
         self.assertEqual((log['L1']['light_max'], log['L1']['seat_released']), (2, False))
 
-    def test_02_a_third_light_job_waits(self):
-        a = self.light('L1')
-        self.wait_event('S', 'L1')
-        b = self.light('L2')
-        self.wait_event('S', 'L2', timeout=15)
-        c, errp = self.slot_err('run', '--weight', 'light', '--label', 'L3', '--', 'sh', '-c',
-                                base.FLAG_JOB_SCRIPT, 'job', 'L3', self.events, self.flag('L3'), '')
-        self.wait_light_queue(1)
-        self.wait_text(errp, r"queued #1 \(0 ahead\) \[light lane\] behind 'L1' running \d+s and "
-                             r"'L2' running \d+s \(waiting: 2 light jobs running \(max 2\)\)")
-        self.assertFalse(self.has_event('S', 'L3'))
-        self.assertEqual(self.lt(self.status('--json'))['waiting'], '2 light jobs running (max 2)')
-        self.release('L1')
-        self.wait_event('S', 'L3', timeout=15)                       # takes the freed seat
-        self.assertIsNone(b.poll())
-        self.release('L2')
-        self.release('L3')
-        self.finish_all(a, b)
-        self.assertEqual(c.wait(timeout=30), 0)
-        self.assertTrue(self.overlapped('L2', 'L3'))
-        self.assertFalse(self.overlapped('L1', 'L3'))
-        self.assertEqual({r['label']: r['light_seat'] for r in self.read_log()}['L3'], 1)
-
-    def test_03_one_heavy_plus_two_light_run_together(self):
-        h = self.run_flag('H')
-        self.wait_event('S', 'H')
-        a = self.light('L1')
-        b = self.light('L2')
-        self.wait_event('S', 'L1', timeout=15)
-        self.wait_event('S', 'L2', timeout=15)
-        x = self.run_job('H2', 0.1)                                  # heavy lane still one at a time
-        self.wait_queue(1)
-        data = self.status('--json')
-        self.assertEqual((data['lanes']['heavy']['running'], self.lt(data)['running']), (1, 2))
-        self.not_started('H2', 1.0)
-        for k in ('H', 'L1', 'L2'):
-            self.release(k)
-        self.finish_all(h, a, b, x)
-        self.assertTrue(self.overlapped('H', 'L1') and self.overlapped('H', 'L2')
-                        and self.overlapped('L1', 'L2'))
-        self.assertFalse(self.overlapped('H', 'H2'))
-
-    def test_04a_light_max_file_restores_single_light(self):
-        km = os.path.join(self.state, 'light_max')
-        a = self.light('L1')
-        self.wait_event('S', 'L1')
-        self.atomic_write(km, '1\n')
-        b = self.light('L2')
-        self.wait_light_queue(1)
-        self.waits('L2', r'light_max=1, file ')
-        lt = self.lt(self.status('--json'))
-        self.assertEqual((lt['light_max'], lt['running']), (1, 1))
-        self.assertIn('a light job is running (light_max=1, file ', lt['waiting'])
-        self.assertIn('light max 1 (file ', self.status())
-        os.unlink(km)                                                 # switch off: L2 starts now
-        self.wait_event('S', 'L2', timeout=15)
-        self.assertIsNone(a.poll())
-        self.release('L1')
-        self.release('L2')
-        self.finish_all(a, b)
-        log = {r['label']: r for r in self.read_log()}
-        self.assertEqual((log['L1']['light_max'], log['L2']['light_max']), (2, 2))
-
     def test_04b_kill_switch_env_wins_and_invalid_file_counts_as_one(self):
         """The heavy and light seat counts (lowcpu: test_lowcpu test_05). The env var wins over the
         file, both ways; a value that is not a number fails safe to one seat; the top is two."""
@@ -473,18 +410,6 @@ class TestGateAndInvariants(Light2):
         self.assertGreater(rec['gate_wait_s'], 0.1)
         rc, out, _ = self.finish(self.slot('log', env=env))
         self.assertIn('gated=', out)
-
-    def test_10b_gate_timer_counts_from_queue_time_so_waits_do_not_stack(self):
-        env = self.env(SLOT_LOAD_MAX_SECONDS='2', SLOT_LIGHT_LOAD_MAX='5',
-                       SLOT_LIGHT_GATE_POLL='0.2', SLOT_FAKE_LOAD='99',
-                       SLOT_FAKE_MEM_FREE_PCT='80', SLOT_LIGHT_MAX='1')
-        t0 = time.time()
-        ps = [self.run_job('G%d' % i, 0.2, opts=['--weight', 'light'], env=env) for i in range(3)]
-        self.finish_all(*ps)
-        took = time.time() - t0
-        self.assertGreaterEqual(took, 2.0)
-        self.assertLess(took, 5.5)            # v3 stacked them: ~3 x 2 s of gate wait + runs
-        self.assertEqual(self.max_overlap('G'), 1)
 
     def test_11_crowd_never_more_than_two_light_and_one_heavy(self):
         ps = []

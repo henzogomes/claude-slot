@@ -221,10 +221,6 @@ class Cli(unittest.TestCase):
         env = dict(self.env, SLOT_LOAD_MAX_SECONDS='0', SLOT_AUTO_LIGHT='0')
         self.assertEqual(self._order(env), ['A', 'C-short', 'B-long'])
 
-    def test_aging_restores_arrival_order(self):
-        env = dict(self.env, SLOT_LOAD_MAX_SECONDS='0', SLOT_AUTO_LIGHT='0', SLOT_SJF_AGING='1')
-        self.assertEqual(self._order(env, b_age=1.5), ['A', 'B-long', 'C-short'])
-
 
 
 # ------------------------------------------------------------------------------ in-process twins

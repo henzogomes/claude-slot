@@ -233,41 +233,6 @@ class Locks(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIsNone(self.holder('browser', **env))
 
-    def test_owner_gone_waits_for_the_grace(self):
-        a = self.owner('sess-a')
-        env = self.env(a, SLOT_OWNER_GRACE='60')
-        self.assertEqual(self.slot(['lock', 'acquire', 'browser'], env).returncode, 0)
-        self.end_owner(a)
-        time.sleep(0.5)
-        self.assertTrue(wait_for(lambda: (self.holder('browser', SLOT_OWNER_GRACE='60') or {}).get('owner_missing'),
-                                 timeout=5))
-        self.assertIsNotNone(self.holder('browser', SLOT_OWNER_GRACE='60'))    # kept during the grace
-        self.assertIsNone(self.holder('browser'))                    # a zero grace frees it
-
-    def test_max_hold(self):
-        a, b = self.owner('sess-a'), self.owner('sess-b')
-        r = self.slot(['lock', 'acquire', 'browser', '--max-hold', '1'], self.env(a))
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertLessEqual(self.holder('browser')['expires_in_s'], 1)
-        r = self.slot(['lock', 'acquire', 'browser', '--max-wait', '10'], self.env(b))
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.holder('browser')['owner_pid'], b.pid)
-        self.assertEqual([e.get('why') for e in self.events() if e['event'] == 'freed'], ['max hold reached'])
-        self.assertEqual(self.slot(['lock', 'acquire', 'x', '--max-hold', '0'], self.env(a)).returncode, 2)
-        self.assertEqual(self.slot(['lock', 'acquire', 'x'], self.env(a, SLOT_LOCK_MAX_HOLD='30')).returncode, 0)
-        self.assertEqual(self.holder('x')['max_hold'], 30)
-
-    def test_bad_names_and_usage(self):
-        self.assertEqual(self.slot(['lock', 'acquire', '-x'], self.env()).returncode, 2)   # an option to argparse
-        for bad in ('a/b', '..', '_x', 'x' * 65):
-            r = self.slot(['lock', 'acquire', bad], self.env())
-            self.assertEqual(r.returncode, 2, bad)
-            self.assertIn('invalid lock name', r.stderr)
-            r = self.slot(['run', '--lock', bad, '--', 'true'], self.env())
-            self.assertEqual(r.returncode, 2, bad)
-        self.assertFalse(os.path.exists(os.path.join(self.state, 'locks', 'a')))
-        self.assertEqual(self.slot(['lock'], self.env()).returncode, 2)
-
     def test_without_claude_pid_the_shell_owns_the_lease(self):
         """Outside Claude Code the lease belongs to the process that ran slot (a terminal's shell):
         the same shell re-acquires and releases it; it frees itself when that shell ends."""

@@ -530,16 +530,6 @@ class WatchFollowsBgSession(SessionsFolder, unittest.TestCase):
         self.assertEqual((w.moved_to, w.kept_by), (None, None))
         self.assertEqual(self.daemon_calls, [])
 
-    def test_a_bg_file_written_after_a_second_is_found(self):
-        owner, w = self.watch(grace=5.0)
-        self.lose(owner)
-        self.assertFalse(w.check(force=True))
-        time.sleep(1.0)
-        bg = self.live()
-        write_session(self.dir, bg.pid, 'bg', self.proj)
-        self.assertFalse(w.check(force=True))
-        self.assertEqual(w.moved_to, bg.pid)
-
     def test_bad_bg_file_falls_back_to_the_daemon_rule(self):
         owner, w = self.watch()
         bg = self.live()

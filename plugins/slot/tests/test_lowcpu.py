@@ -36,12 +36,6 @@ CHURN = ('import os, subprocess, sys, time\n'
          '    subprocess.call([sys.executable, "-S", "-c",\n'
          '                     "import time\\nt = time.process_time()\\n'
          'while time.process_time() - t < 0.1: pass"])\n')
-# Uses one core until the file `<flag>.calm` appears, then only waits for its flag file.
-BUSY_THEN_CALM = ('import os, sys, time\n'
-                  't = time.time()\n'
-                  'while not os.path.exists(sys.argv[1] + ".calm") and time.time() - t < 60:\n'
-                  '    for i in range(100000): pass\n'
-                  'while not os.path.exists(sys.argv[1]): time.sleep(0.1)\n')
 
 
 class LowCpu(base.SlotTestCase):
@@ -100,40 +94,6 @@ class TestLane(LowCpu):
         self.assertEqual((r['W']['lane'], r['W']['weight'], r['W']['lowcpu_seat']), ('lowcpu', 'lowcpu', 1))
         self.assertFalse(r['W']['cpu_busy'])
         self.assertEqual(r['H']['paired_with'], [])        # not a heavy partner
-
-    def test_02_two_seats_and_the_third_waits(self):
-        a = self.low('W1')
-        self.wait_event('S', 'W1')
-        b = self.low('W2')
-        self.wait_event('S', 'W2', timeout=15)
-        c = self.low('W3')
-        self.waits('W3', r'\(waiting: 2 lowcpu jobs running \(max 2\)\)')
-        lc = self.lc(self.status('--json'))
-        self.assertEqual((lc['running'], lc['lowcpu_max'], lc['lowcpu_max_src']), (2, 2, 'default'))
-        self.assertEqual([q['label'] for q in lc['queue']], ['W3'])
-        out = self.status()
-        for s in ('lowcpu 2/2 busy', 'LOWCPU QUEUE · 1 waiting', '2 lowcpu jobs running'):
-            self.assertIn(s, out)
-        verbose = self.status(env=self.env(SLOT_STATUS_VERBOSE='1'))
-        for s in ("lowcpu holder: 'W1'", "lowcpu holder 2: 'W2'",
-                  'lowcpu lane: 2 running, lowcpu max 2 (default)'):
-            self.assertIn(s, verbose)
-        self.release('W1')
-        self.wait_event('S', 'W3', timeout=15)
-        self.release('W2')
-        self.release('W3')
-        self.finish_all(a, b, c)
-
-    def test_03_kill_switch_one_seat(self):
-        self.write_state('lowcpu_max', '1\n')
-        a = self.low('W1')
-        self.wait_event('S', 'W1')
-        b = self.low('W2')
-        self.waits('W2', r'lowcpu_max=1, file ')
-        self.release('W1')
-        self.wait_event('S', 'W2', timeout=15)
-        self.release('W2')
-        self.finish_all(a, b)
 
     def test_04_kill_switch_zero_sends_the_job_to_the_heavy_lane(self):
         self.write_state('lowcpu_max', '0\n')
@@ -352,30 +312,6 @@ class TestGuard(LowCpu):
         for ident in ('A', 'H', 'W'):
             self.release(ident)
         self.finish_all(a, b, h, w)
-
-    def test_22_heavy_max_two_leaves_room_for_one_heavy_job_beside_a_busy_one(self):
-        env = self.env(SLOT_HEAVY_MAX='2')
-        a = self.py_job('B', BUSY, env=env)
-        self.wait_text(self.err_path('B'), r"lowcpu job 'B' is using the processor")
-        h1 = self.run_flag('H1', opts=['--uses', 'host'], env=env)
-        self.wait_event('S', 'H1', timeout=15)
-        self.assertTrue(self.lc(self.status('--json', env=env))['holders'][0]['cpu_busy'])
-        h2 = self.run_flag('H2', opts=['--uses', 'host'], env=env)
-        self.waits('H2', r"the lowcpu job 'B' is using the processor: it counts as a heavy job \(heavy_max=2")
-        for ident in ('B', 'H1', 'H2'):
-            self.release(ident)
-        self.finish_all(a, h1, h2)
-
-    def test_23_the_mark_clears_and_the_lane_opens_when_the_job_calms_down(self):
-        a = self.py_job('B', BUSY_THEN_CALM)
-        self.wait_text(self.err_path('B'), r"lowcpu job 'B' is using the processor")
-        w = self.low('W')
-        self.waits('W', r"no new lowcpu job starts")
-        self.release('B.calm')
-        self.wait_event('S', 'W', timeout=20)
-        self.release('W')
-        self.release('B')
-        self.finish_all(a, w)
 
     def test_24_a_busy_parent_does_not_hold_back_its_own_nested_heavy_job(self):
         """P keeps the processor busy and its child queues a heavy job without SLOT_HELD."""

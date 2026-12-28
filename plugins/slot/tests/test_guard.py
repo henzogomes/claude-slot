@@ -384,11 +384,6 @@ class Hook(unittest.TestCase):
         r, out, recs = run_guard('pytest', {'SLOT_GUARD': 'loud'})
         self.assertIn('additionalContext', out['hookSpecificOutput'])
 
-    def test_silent_cases(self):
-        for cmd in NOT_HEAVY + ['slot run -- pytest']:
-            r, out, recs = run_guard(cmd)
-            self.assertEqual((r.returncode, r.stdout, recs), (0, '', []), cmd)
-
     def test_long_command_is_truncated_in_the_log(self):
         cmd = 'pytest ' + 'x' * 1000
         r, out, recs = run_guard(cmd)

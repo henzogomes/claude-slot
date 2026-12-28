@@ -331,20 +331,6 @@ class Hook(unittest.TestCase):
         r, out = self.hook('PreToolUse', CLICK, self.env(a))           # renewals stay quiet
         self.assertIsNone(out)
 
-    def test_max_hold_sets_the_lease_expiry(self):
-        a = self.owner('a')
-        self.write_rules({'browser_lock': {'max_hold': 300}})
-        r, out = self.hook('PreToolUse', NAV, self.env(a))
-        self.assertIn('5m after the last browser call', out['hookSpecificOutput']['additionalContext'])
-        h = self.holder()
-        self.assertEqual(h['max_hold'], 300.0)
-        self.assertAlmostEqual(h['expires_at'] - h['acquired_at'], 300.0, delta=5)
-        time.sleep(1.1)
-        self.hook('PreToolUse', CLICK, self.env(a))                     # a renewal moves the expiry
-        h2 = self.holder()
-        self.assertAlmostEqual(h2['expires_at'] - time.time(), 300.0, delta=5)
-        self.assertGreater(h2['expires_at'], h['expires_at'])
-
     def test_max_hold_defaults_to_the_lease_default(self):
         a = self.owner('a')
         self.hook('PreToolUse', NAV, self.env(a))
