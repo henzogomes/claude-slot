@@ -45,8 +45,9 @@ _MODULE = []
 def slot_module():
     """bin/slot loaded as a module, once per process (tests never patch it without restoring)."""
     if not _MODULE:
-        loader = importlib.machinery.SourceFileLoader('slot_inproc', SLOT)
-        spec = importlib.util.spec_from_loader('slot_inproc', loader)
+        # A name of its own: this helper is the module `slot_inproc`.
+        loader = importlib.machinery.SourceFileLoader('slot_bin_inproc', SLOT)
+        spec = importlib.util.spec_from_loader('slot_bin_inproc', loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
         _MODULE.append(mod)
@@ -134,6 +135,7 @@ class InProcess(unittest.TestCase):
         self.st.ensure()
         self.fds = []
         self.seat_fds = {}
+        self.ticket_fds = {}
         self.n = 0
         self.addCleanup(self._cleanup)
 
@@ -179,7 +181,21 @@ class InProcess(unittest.TestCase):
         qa = queued_at if queued_at is not None else meta.get('queued_at') or time.time()
         path, fd = self.m.make_ticket(self.st.lane(lane), meta, seq_ns=int(qa * 1e9) + self.n)
         self.fds.append(fd)
+        self.ticket_fds[path] = fd
         return path
+
+    def drop_ticket(self, path):
+        """The wrapper that holds this ticket lets go of it (it starts, or it is gone): read_queue
+        then treats the ticket as dead."""
+        fd = self.ticket_fds.pop(path)
+        self.fds.remove(fd)
+        os.close(fd)
+
+    def start(self, path, label, lane='heavy', n=1, **kw):
+        """The job of the ticket at `path` starts in seat n: its ticket goes, its holder record and
+        seat lock appear."""
+        self.drop_ticket(path)
+        return self.seat(label, lane=lane, n=n, **kw)
 
     def seat(self, label, lane='heavy', n=1, age=1.0, **kw):
         """A running job: the seat lock held by this process and its holder record."""
@@ -195,6 +211,14 @@ class InProcess(unittest.TestCase):
         self.seat_fds[(lane, n)] = fd
         self.m.atomic_write_json(s.holderpath, holder)
         return holder
+
+    def everyone_gone(self):
+        """Every wrapper of this test is gone: all its tickets and seat locks are let go."""
+        for fd in self.fds:
+            os.close(fd)
+        self.fds = []
+        self.seat_fds = {}
+        self.ticket_fds = {}
 
     def end_seat(self, lane='heavy', n=1):
         """The running job ends: its wrapper drops the seat lock and its holder record."""

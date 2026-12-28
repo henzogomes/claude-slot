@@ -520,14 +520,12 @@ class TestTwoLightSeatsUnit(Light2Unit):
         """Replaces TestTwoLightSeats.test_03 (end to end): a heavy job and two light jobs run at once;
         the heavy lane still takes one job at a time."""
         self.seat('H')
-        self.ticket('L1', lane='light', age=0.2)
-        self.ticket('L2', lane='light', age=0.1)
+        l1 = self.ticket('L1', lane='light', age=0.2)
+        l2 = self.ticket('L2', lane='light', age=0.1)
         self.assertEqual(self.eligible(), ['L1', 'L2'])
-        os.close(self.fds.pop(-2))                               # L1 starts
-        self.seat('L1', lane='light', n=1)
+        self.start(l1, 'L1', lane='light', n=1)
         self.assertEqual(self.eligible(), ['L2'])                # beside H and L1
-        os.close(self.fds.pop(-2))                               # L2 starts
-        self.seat('L2', lane='light', n=2)
+        self.start(l2, 'L2', lane='light', n=2)
         self.ticket('H2')
         self.assertIsNone(self.heavy()['chosen'])
         data = self.status()
