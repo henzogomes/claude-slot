@@ -294,13 +294,12 @@ class TestPairingUnit(slot_inproc.InProcess):
         """Replaces TestPairing.test_04 (end to end): nothing pairs with a running batch job, and a
         batch job never starts as the second job."""
         self.host('A', **{'class': 'batch'})
-        self.ticket('B', uses='host')
+        b = self.ticket('B', uses='host')
         self.assertIn('a batch job is running', self.heavy()['reason'])
         self.assertIn('a batch job is running', self.hv()['waiting'])
         self.end_seat()
         self.assertEqual(self.heavy()['chosen']['label'], 'B')
-        os.close(self.fds.pop())                                 # B's ticket: B starts
-        self.host('B')
+        self.start(b, 'B', uses='host', uses_src='flag')
         self.ticket('C', uses='host', **{'class': 'batch'})
         self.assertIsNone(self.heavy()['chosen'])
         self.assertIn('it is batch', self.heavy()['reason'])
@@ -312,10 +311,9 @@ class TestPairingUnit(slot_inproc.InProcess):
         """Replaces TestPairing.test_05a (end to end): the load probe holds the second job back (an
         empty lane is not probed)."""
         self.env(SLOT_FAKE_LOAD='99')
-        self.ticket('A', uses='host')
+        a = self.ticket('A', uses='host')
         self.assertEqual(self.heavy()['chosen']['label'], 'A')   # an empty lane is not gated
-        os.close(self.fds.pop())
-        self.host('A')
+        self.start(a, 'A', uses='host', uses_src='flag')
         self.ticket('B', uses='host')
         d = self.heavy()
         self.assertIsNone(d['chosen'])
@@ -343,15 +341,21 @@ class TestPairingUnit(slot_inproc.InProcess):
 
     def test_06a_later_host_job_passes_earlier_containers_job(self):
         """Replaces TestPairing.test_06a (end to end): a later host job passes a containers head that
-        cannot pair; the head then pairs with it."""
+        cannot pair, and its log record says it passed one job; the head then pairs with it. C's
+        start is a real `true`, run by `slot run` in this process."""
         self.cont('A')
         self.ticket('B', age=0.3, uses='containers')
-        self.ticket('C', age=0.1, uses='host')
+        c = self.ticket('C', age=0.1, uses='host')
         d = self.heavy()
         self.assertEqual((d['head']['label'], d['chosen']['label']), ('B', 'C'))
         self.assertEqual((self.hv()['passing']['label'], self.hv()['passing']['position']), ('C', 2))
-        os.close(self.fds.pop())                                 # C starts in seat 2
-        self.host('C', n=2)
+        self.drop_ticket(c)                                      # C's own `slot run` takes over:
+        with self.quiet():                                       # it queues behind B, passes it
+            self.assertEqual(self.m.main(['run', '--uses', 'host', '--label', 'C', '--', 'true']), 0)
+        with open(self.st.logpath) as f:
+            recs = [json.loads(x) for x in f]
+        self.assertEqual([(r['label'], r['passed']) for r in recs], [('C', 1)])
+        self.host('C', n=2)                                      # C in seat 2 again, held
         self.assertIsNone(self.heavy()['chosen'])
         self.end_seat()                                          # A ends: B pairs with C (host)
         self.assertEqual(self.heavy()['chosen']['label'], 'B')
@@ -361,7 +365,7 @@ class TestPairingUnit(slot_inproc.InProcess):
         SLOT_HEAD_PROTECT_SECONDS nothing passes it; it starts first, then the other pairs."""
         self.env(SLOT_HEAD_PROTECT_SECONDS='1')
         self.cont('A')
-        self.ticket('B', age=1.5, uses='containers')
+        b = self.ticket('B', age=1.5, uses='containers')
         self.ticket('C', age=0.1, uses='host')
         d = self.heavy()
         self.assertIsNone(d['chosen'])
@@ -373,8 +377,7 @@ class TestPairingUnit(slot_inproc.InProcess):
         self.assertIsNone(hv['passing'])
         self.end_seat()
         self.assertEqual(self.heavy()['chosen']['label'], 'B')
-        os.close(self.fds.pop(0))                                # B starts
-        self.cont('B')
+        self.start(b, 'B', uses='containers', uses_src='flag')
         self.assertEqual(self.heavy()['chosen']['label'], 'C')  # then C pairs with B
 
     def test_06c_protected_batch_head_gets_an_empty_lane(self):
@@ -382,12 +385,11 @@ class TestPairingUnit(slot_inproc.InProcess):
         and nothing passes it meanwhile; nothing pairs with it once it runs."""
         self.env(SLOT_HEAD_PROTECT_SECONDS='1')
         self.host('A')
-        self.ticket('B', age=1.5, uses='host', **{'class': 'batch'})
-        self.ticket('C', age=0.1, uses='host')
+        b = self.ticket('B', age=1.5, uses='host', **{'class': 'batch'})
+        c = self.ticket('C', age=0.1, uses='host')
         self.assertEqual(self.order(), ['C', 'B'])               # gate sorts ahead of batch
         self.assertEqual(self.heavy()['chosen']['label'], 'C')  # head C (not protected) pairs
-        os.close(self.fds.pop())
-        self.host('C', n=2)
+        self.start(c, 'C', n=2, uses='host', uses_src='flag')
         self.end_seat()                                          # A ends; C still runs
         d = self.heavy()
         self.assertEqual(d['head']['label'], 'B')
@@ -396,8 +398,7 @@ class TestPairingUnit(slot_inproc.InProcess):
         self.assertIn('head protected', d['reason'])
         self.end_seat(n=2)
         self.assertEqual(self.heavy()['chosen']['label'], 'B')
-        os.close(self.fds.pop(0))                                # B starts
-        self.host('B', **{'class': 'batch'})
+        self.start(b, 'B', uses='host', uses_src='flag', **{'class': 'batch'})
         self.ticket('D', uses='host')                            # cannot pair with batch B
         self.assertIsNone(self.heavy()['chosen'])
         self.assertIn('a batch job is running', self.heavy()['reason'])
@@ -407,12 +408,11 @@ class TestPairingUnit(slot_inproc.InProcess):
         and does not pass a protected head."""
         self.env(SLOT_HEAD_PROTECT_SECONDS='1')
         self.cont('A')
-        self.ticket('U', uses='containers', urgent=True)
+        u = self.ticket('U', uses='containers', urgent=True)
         self.assertIsNone(self.heavy()['chosen'])
         self.assertIn('a containers job is running', self.heavy()['reason'])
         self.end_seat()
-        os.close(self.fds.pop())                                 # U starts
-        self.cont('U', urgent=True)
+        self.start(u, 'U', urgent=True, uses='containers', uses_src='flag')
         self.ticket('B', age=1.5, uses='containers')
         self.ticket('V', age=0.1, uses='host', urgent=True)
         q = self.hv()['queue']
@@ -429,10 +429,9 @@ class TestPairingUnit(slot_inproc.InProcess):
         hv = self.hv()
         self.assertEqual((hv['holder']['uses'], hv['holder']['uses_src']), ('containers', 'v2'))
         self.ticket('C', age=0.3, uses='containers')
-        self.ticket('H', age=0.1, uses='host')
+        h = self.ticket('H', age=0.1, uses='host')
         self.assertEqual(self.heavy()['chosen']['label'], 'H')
-        os.close(self.fds.pop())
-        self.host('H', n=2)
+        self.start(h, 'H', n=2, uses='host', uses_src='flag')
         self.assertIsNone(self.heavy()['chosen'])
         self.end_seat()                                          # the old holder goes away
         self.assertEqual(self.heavy()['chosen']['label'], 'C')
@@ -441,13 +440,13 @@ class TestPairingUnit(slot_inproc.InProcess):
         """Replaces TestPairing.test_07b (end to end): a queued v1 ticket (no uses) turns pairing off
         until it is gone."""
         self.host('A')
-        self.raw_ticket(slot_inproc.v1_ticket_fields(time.time() - 0.5))
+        old = self.raw_ticket(slot_inproc.v1_ticket_fields(time.time() - 0.5))
         hv = self.hv()
         self.assertEqual((hv['queue'][0]['uses'], hv['queue'][0]['v2_ticket']), ('containers', True))
         self.ticket('B', uses='host')
         self.assertIn('v1/v2-format ticket queued', self.heavy()['reason'])
         self.assertIn('v1/v2-format ticket queued', self.hv()['waiting'])
-        os.close(self.fds.pop(-2))                               # the old ticket's owner is gone
+        self.drop_ticket(old)                                    # the old ticket's owner is gone
         self.assertEqual(self.heavy()['chosen']['label'], 'B')
 
     def test_08a_kill_switch_file_restores_one_heavy_job(self):
