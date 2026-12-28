@@ -52,7 +52,13 @@ class Live(unittest.TestCase):
             typed = time.time()
             os.write(fd, keys[-1])
             out += read_until(fd, typed + 15)       # ends early when the terminal closes
+            # The terminal can close a moment before the shell can be reaped (seen on Linux CI),
+            # so wait briefly for it instead of checking once.
+            reap_by = time.time() + 5
             done = os.waitpid(pid, os.WNOHANG)[0]
+            while not done and time.time() < reap_by:
+                time.sleep(0.05)
+                done = os.waitpid(pid, os.WNOHANG)[0]
             if not done:
                 os.kill(pid, signal.SIGKILL)
                 os.waitpid(pid, 0)
