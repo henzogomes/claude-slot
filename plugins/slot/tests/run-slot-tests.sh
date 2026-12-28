@@ -15,10 +15,13 @@ if [ -n "${SLOT_TEST_TMPDIR:-}" ]; then
   export TMPDIR="$SLOT_TEST_TMPDIR"
   mkdir -p "$TMPDIR"
 fi
-GROUP1="test_slot_v2_light2 test_owner_watch test_session_tags test_readable_status test_live_status
-  test_foreign_cap test_recent test_stats test_c test_linux_probes test_rules test_session_context
-  test_locks test_browser_lock"
-GROUP2="test_slot_trial test_slot_light2 test_z test_u_checks test_guard test_lowcpu test_install_cli"
+# test_live_status sends Ctrl-C to a child, so it stays in group 1: group 2 runs as a background
+# job of this script, which ignores SIGINT, and its children inherit that.
+GROUP1="test_slot_v2_light2 test_slot_light2 test_browser_lock test_live_status test_guard
+  test_install_cli test_z"
+GROUP2="test_lowcpu test_slot_trial test_owner_watch test_locks test_u_checks test_c test_foreign_cap
+  test_readable_status test_session_context test_stats test_linux_probes test_session_tags test_rules
+  test_recent"
 
 # The suites run outside a Claude Code session: a session's CLAUDE_PID / CLAUDE_CODE_SESSION_ID
 # would change the session tags that some tests check.
