@@ -503,6 +503,14 @@ job scripts to print timestamps). Run them directly, not through `slot run`. The
 `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID`, because a session's variables change the session tags
 some tests check. A few tests only run on macOS or only on Linux and are skipped elsewhere.
 
+Many tests load `bin/slot` as a module and call its functions directly, because that takes
+milliseconds where starting real `slot run` wrappers takes seconds. The queue-decision tests (the
+`*Unit` classes, through `tests/slot_inproc.py`) depend on `read_queue`, `heavy_decision`,
+`light_decision` and `build_status`, and on the fields `make_ticket` and `new_holder` write. When
+a change renames one of these functions, changes its arguments or moves its logic, update those
+tests in the same change: a run of failures there after a refactor is expected, not a bug. The
+end-to-end tests that start real wrappers still check the behaviour as a whole.
+
 CI runs the suite on Ubuntu (Python 3.10, 3.12, 3.14 and 3.15, plus 3.9 in the official `python:3.9` image)
 for every push and pull request, and on macOS for pushes to `main` and manual runs.
 

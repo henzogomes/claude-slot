@@ -19,6 +19,11 @@ in this process, so a decision takes milliseconds instead of seconds of queue po
   clock moved, the monotonic clock did not (awake_since).
 
 test_slot_v2_light2.TestInProcessFormat checks that these fields are the ones a real wrapper writes.
+
+These tests are tied to bin/slot's internals by name: renaming read_queue, heavy_decision,
+light_decision, build_status, make_ticket or new_holder, or changing their arguments, breaks them
+even when slot still behaves correctly. Update them in the same change (see the README's
+"Running the tests").
 """
 import contextlib
 import fcntl
