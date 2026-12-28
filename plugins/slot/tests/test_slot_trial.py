@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 RULES = os.path.join(HERE, 'fixtures', 'rules-example.json')
 SLOT_V2 = os.path.join(HERE, 'fixtures', 'slot_v2')    # frozen copy of the installed v2 script
 
-HELPERS = ('status', 'wait_status', 'intervals', 'finish_all', 'fake_v1', 'stop_fake', 'run_job')
+HELPERS = ('status', 'wait_status', 'intervals', 'finish_all', 'run_job')
 
 
 class Trial(base.SlotTestCase):
@@ -66,12 +66,6 @@ class Trial(base.SlotTestCase):
     def heavy(self, data):
         return data['lanes']['heavy']
 
-    def atomic_write(self, path, text):
-        tmp = path + '.tmp'
-        with open(tmp, 'w') as f:
-            f.write(text)
-        os.rename(tmp, path)
-
 
 for _n in HELPERS:
     setattr(Trial, _n, base.TestSlotV2.__dict__[_n])
@@ -111,216 +105,6 @@ class TestPairing(Trial):
                          ('host', 'flag', 2))
         self.assertEqual(sorted([log['A']['seat'], log['B']['seat']]), [1, 2])
 
-    # -- two containers jobs never overlap ------------------------------------------------------
-    def test_03_two_containers_jobs_run_one_at_a_time(self):
-        a = self.cont('A')
-        self.wait_event('S', 'A')
-        b = self.cont('B')
-        self.wait_queue(1)
-        self.waits('B', 'a containers job is running')
-        hv = self.heavy(self.status('--json'))
-        self.assertIn('a containers job is running', hv['waiting'])
-        self.assertIn("waiting: a containers job is running ('A')", self.status())
-        self.release('A')
-        self.wait_event('S', 'B')
-        self.release('B')
-        self.finish_all(a, b)
-        self.assertFalse(self.overlapped('A', 'B'))
-        log = {r['label']: r for r in self.read_log()}
-        self.assertEqual((log['A']['paired_with'], log['A']['alongside']), ([], False))
-
-    # -- batch runs alone ---------------------------------------------------------------------
-    def test_04_batch_job_runs_alone_and_blocks_a_second(self):
-        a = self.host('A', opts=['--class', 'batch'])
-        self.wait_event('S', 'A')
-        b = self.host('B')
-        self.wait_queue(1)
-        self.waits('B', 'a batch job is running')
-        self.assertIn('a batch job is running', self.heavy(self.status('--json'))['waiting'])
-        self.release('A')
-        self.wait_event('S', 'B')
-        # and a batch job never starts as the second job
-        c = self.host('C', opts=['--class', 'batch'])
-        self.wait_queue(1)
-        self.waits('C', 'it is batch')
-        self.assertIn('it is batch', self.heavy(self.status('--json'))['waiting'])
-        self.release('B')
-        self.wait_event('S', 'C')
-        self.release('C')
-        self.finish_all(a, b, c)
-        self.assertFalse(self.overlapped('A', 'B'))
-        self.assertFalse(self.overlapped('B', 'C'))
-
-    # -- machine probes -------------------------------------------------------------------------
-    def test_05a_high_load_blocks_the_second_job(self):
-        loadf = os.path.join(self.tmp, 'load')
-        self.atomic_write(loadf, '99')
-        env = self.env(SLOT_FAKE_LOAD=loadf)
-        a = self.host('A', env=env)
-        self.wait_event('S', 'A')                                 # an empty lane is not gated
-        b = self.host('B', env=env)
-        self.wait_queue(1)
-        self.waits('B', r'load 99\.0 >= 11')
-        hv = self.heavy(self.status('--json', env=env))
-        self.assertIn('load 99.0 >= 11', hv['waiting'])
-        self.assertEqual(hv['probe']['load'], 99.0)
-        self.atomic_write(loadf, '2.5')
-        self.wait_event('S', 'B', timeout=15)
-        self.release('A')
-        self.release('B')
-        self.finish_all(a, b)
-
-    def test_05b_memory_pressure_warn_or_unknown_blocks_the_second_job(self):
-        memf = os.path.join(self.tmp, 'mem')
-        self.atomic_write(memf, '2')
-        env = self.env(SLOT_FAKE_MEM_PRESSURE=memf)
-        a = self.host('A', env=env)
-        self.wait_event('S', 'A')
-        b = self.host('B', env=env)
-        self.wait_queue(1)
-        self.waits('B', r'memory pressure warn \(2\)')
-        self.assertIn('memory pressure warn (2)', self.heavy(self.status('--json', env=env))['waiting'])
-        # the waiter honours the decision (above); the same decision now reads the other levels
-        self.atomic_write(memf, 'fail')                           # failing probe = not normal
-        self.wait_status(lambda d: 'memory pressure unknown' in self.heavy(d)['waiting'], env=env)
-        self.assertFalse(self.has_event('S', 'B'))
-        self.atomic_write(memf, '4')
-        self.wait_status(lambda d: 'memory pressure critical (4)' in self.heavy(d)['waiting'], env=env)
-        self.assertFalse(self.has_event('S', 'B'))
-        self.atomic_write(memf, '1')
-        self.wait_event('S', 'B', timeout=15)
-        self.release('A')
-        self.release('B')
-        self.finish_all(a, b)
-
-    # -- passing and head protection ------------------------------------------------------------
-    def test_06a_later_host_job_passes_earlier_containers_job(self):
-        a = self.cont('A')
-        self.wait_event('S', 'A')
-        b = self.cont('B')                                        # head, cannot pair with A
-        self.wait_queue(1)
-        c = self.host('C')                                        # later, eligible: passes B
-        self.wait_event('S', 'C', timeout=15)
-        self.assertFalse(self.has_event('S', 'B'))
-        self.release('A')
-        self.wait_event('S', 'B', timeout=15)                     # B pairs with C (host)
-        self.release('B')
-        self.release('C')
-        self.finish_all(a, b, c)
-        self.assertTrue(self.overlapped('A', 'C'))
-        self.assertFalse(self.overlapped('A', 'B'))
-        log = {r['label']: r for r in self.read_log()}
-        self.assertEqual(log['C']['passed'], 1)
-        self.assertEqual(log['B']['passed'], 0)
-
-    def test_06b_no_passing_once_head_waited_longer_than_the_window(self):
-        env = self.env(SLOT_HEAD_PROTECT_SECONDS='1')
-        a = self.cont('A', env=env)
-        self.wait_event('S', 'A')
-        b = self.cont('B', env=env)
-        self.wait_queue(1)
-        time.sleep(1.5)                                           # B is now protected
-        c = self.host('C', env=env)
-        self.wait_queue(2)
-        self.waits('C', 'head protected')
-        hv = self.heavy(self.status('--json', env=env))
-        self.assertTrue(hv['head_protected'])
-        self.assertIn('head protected', hv['waiting'])
-        self.assertIsNone(hv['passing'])
-        self.release('A')
-        self.wait_event('S', 'B', timeout=15)
-        self.wait_event('S', 'C', timeout=15)                     # then C pairs with B
-        self.release('B')
-        self.release('C')
-        self.finish_all(a, b, c)
-        iv = self.intervals()
-        self.assertLess(iv['B']['S'], iv['C']['S'])
-        self.assertFalse(self.overlapped('A', 'C'))
-
-    def test_06c_protected_batch_head_gets_an_empty_lane(self):
-        env = self.env(SLOT_HEAD_PROTECT_SECONDS='1')
-        a = self.host('A', env=env)
-        self.wait_event('S', 'A')
-        b = self.host('B', opts=['--class', 'batch'], env=env)
-        self.wait_queue(1)
-        time.sleep(1.5)
-        c = self.host('C', env=env)                               # gate: sorts ahead of batch B
-        self.wait_event('S', 'C', timeout=15)                     # head C (not protected) pairs
-        self.release('A')
-        self.release('C')
-        self.wait_event('S', 'B', timeout=15)
-        d = self.host('D', env=env)                               # cannot pair with batch B
-        self.wait_queue(1)
-        self.waits('D')
-        self.release('B')
-        self.wait_event('S', 'D', timeout=15)
-        self.release('D')
-        self.finish_all(a, b, c, d)
-        for x in ('A', 'C', 'D'):
-            self.assertFalse(self.overlapped('B', x), x)
-
-    def test_06d_urgent_obeys_pairing_and_head_protection(self):
-        env = self.env(SLOT_HEAD_PROTECT_SECONDS='1')
-        a = self.cont('A', env=env)
-        self.wait_event('S', 'A')
-        u = self.cont('U', opts=['--urgent'], env=env)            # urgent, but containers + containers
-        self.wait_queue(1)
-        self.waits('U')
-        self.release('A')
-        self.wait_event('S', 'U')
-        b = self.cont('B', env=env)
-        self.wait_queue(1)
-        time.sleep(1.5)                                           # B protected
-        v = self.host('V', opts=['--urgent'], env=env)            # urgent host: may NOT pass B
-        self.wait_queue(2)
-        self.waits('V')
-        q = self.heavy(self.status('--json', env=env))['queue']
-        self.assertEqual([x['label'] for x in q], ['B', 'V'])
-        self.assertTrue(q[0]['jumped_urgent'])
-        self.release('U')
-        self.wait_event('S', 'B', timeout=15)
-        self.wait_event('S', 'V', timeout=15)
-        self.release('B')
-        self.release('V')
-        self.finish_all(a, u, b, v)
-        iv = self.intervals()
-        self.assertLess(iv['B']['S'], iv['V']['S'])
-        self.assertFalse(self.overlapped('A', 'U'))
-
-    # -- old-format records ---------------------------------------------------------------------
-    def test_07a_hand_written_v1_holder_counts_as_containers(self):
-        fake = self.fake_v1('holder')
-        hv = self.heavy(self.status('--json'))
-        self.assertEqual((hv['holder']['uses'], hv['holder']['uses_src']), ('containers', 'v2'))
-        c = self.cont('C')
-        self.wait_queue(1)
-        h = self.host('H')                                        # host pairs with the old holder
-        self.wait_event('S', 'H', timeout=15)
-        self.waits('C')
-        self.release('H')
-        self.finish_all(h)
-        self.stop_fake(fake)
-        self.wait_event('S', 'C', timeout=15)
-        self.release('C')
-        self.finish_all(c)
-
-    def test_07b_hand_written_v1_ticket_turns_pairing_off_until_it_drains(self):
-        a = self.host('A')
-        self.wait_event('S', 'A')
-        fake = self.fake_v1('ticket')
-        hv = self.heavy(self.status('--json'))
-        self.assertEqual((hv['queue'][0]['uses'], hv['queue'][0]['v2_ticket']), ('containers', True))
-        b = self.host('B')
-        self.wait_queue(2)
-        self.waits('B', 'v1/v2-format ticket queued')
-        self.assertIn('v1/v2-format ticket queued', self.heavy(self.status('--json'))['waiting'])
-        self.stop_fake(fake)                                       # old ticket owner gone: pruned
-        self.wait_event('S', 'B', timeout=15)
-        self.release('A')
-        self.release('B')
-        self.finish_all(a, b)
-        self.assertTrue(self.overlapped('A', 'B'))
-
     @unittest.skipUnless(os.path.exists(SLOT_V2), 'v2 fixture missing')
     def test_07c_real_v2_wrappers_interoperate_with_v3(self):
         # v2 holder (seat 1, no uses = containers) + v3 host pairs with it; v3 containers waits
@@ -356,26 +140,6 @@ class TestPairing(Trial):
         self.finish_all(a, w, b)
         self.assertFalse(self.overlapped('A', 'W'))
         self.assertTrue(self.overlapped('W', 'B'))
-
-    # -- kill switch ----------------------------------------------------------------------------
-    def test_08a_kill_switch_file_restores_one_heavy_job(self):
-        os.makedirs(self.state, exist_ok=True)
-        with open(os.path.join(self.state, 'heavy_max'), 'w') as f:
-            f.write('1\n')
-        a = self.host('A')
-        self.wait_event('S', 'A')
-        b = self.host('B')
-        self.wait_queue(1)
-        self.waits('B', r'heavy_max=1')
-        hv = self.heavy(self.status('--json'))
-        self.assertEqual(hv['heavy_max'], 1)
-        self.assertIn('heavy_max=1', hv['waiting'])
-        with open(os.path.join(self.state, 'heavy_max'), 'w') as f:  # switch back: pairs at once
-            f.write('2\n')
-        self.wait_event('S', 'B', timeout=15)
-        self.release('A')
-        self.release('B')
-        self.finish_all(a, b)
 
     # -- exit codes, status, log ----------------------------------------------------------------
     def test_09c_reentrant_call_from_seat_two(self):
@@ -487,6 +251,216 @@ class TestPairing(Trial):
             live = [n for n in names if iv[n]['S'] <= t < iv[n]['E']]
             self.assertLessEqual(len(live), 2, (t, live))
             self.assertLessEqual(sum(1 for n in live if kinds[n] == 'containers'), 1, (t, live))
+
+
+
+# ------------------------------------------------------------------------------ in-process twins
+# The pairing decisions above, checked in this process against the state files wrappers write
+# (slot_inproc.py). Each test has the name of the end-to-end test it replaced.
+
+import slot_inproc  # noqa: E402
+
+
+class TestPairingUnit(slot_inproc.InProcess):
+    ENV = dict(slot_inproc.InProcess.ENV, SLOT_FAKE_LOAD='1', SLOT_FAKE_MEM_PRESSURE='1',
+               SLOT_PAIR_LOAD_MAX='11')
+
+    def setUp(self):
+        slot_inproc.InProcess.setUp(self)
+        self.write_state('heavy_max', '2\n')                    # pairing on, as in Trial.setUp
+
+    def host(self, label, n=1, **kw):
+        return self.seat(label, n=n, uses='host', uses_src='flag', **kw)
+
+    def cont(self, label, n=1, **kw):
+        return self.seat(label, n=n, uses='containers', uses_src='flag', **kw)
+
+    def hv(self):
+        return self.status()['lanes']['heavy']
+
+    def test_03_two_containers_jobs_run_one_at_a_time(self):
+        """Replaces TestPairing.test_03 (end to end): a containers job never pairs with a containers job."""
+        self.cont('A')
+        self.ticket('B', uses='containers', uses_src='flag')
+        d = self.heavy()
+        self.assertIsNone(d['chosen'])
+        self.assertIn("a containers job is running ('A')", d['reason'])
+        self.assertIn('a containers job is running', self.hv()['waiting'])
+        self.assertIn("waiting: a containers job is running ('A')", self.status_text(verbose=True))
+        self.end_seat()
+        self.assertEqual(self.heavy()['chosen']['label'], 'B')
+
+    def test_04_batch_job_runs_alone_and_blocks_a_second(self):
+        """Replaces TestPairing.test_04 (end to end): nothing pairs with a running batch job, and a
+        batch job never starts as the second job."""
+        self.host('A', **{'class': 'batch'})
+        b = self.ticket('B', uses='host')
+        self.assertIn('a batch job is running', self.heavy()['reason'])
+        self.assertIn('a batch job is running', self.hv()['waiting'])
+        self.end_seat()
+        self.assertEqual(self.heavy()['chosen']['label'], 'B')
+        self.start(b, 'B', uses='host', uses_src='flag')
+        self.ticket('C', uses='host', **{'class': 'batch'})
+        self.assertIsNone(self.heavy()['chosen'])
+        self.assertIn('it is batch', self.heavy()['reason'])
+        self.assertIn('it is batch', self.hv()['waiting'])
+        self.end_seat()
+        self.assertEqual(self.heavy()['chosen']['label'], 'C')
+
+    def test_05a_high_load_blocks_the_second_job(self):
+        """Replaces TestPairing.test_05a (end to end): the load probe holds the second job back (an
+        empty lane is not probed)."""
+        self.env(SLOT_FAKE_LOAD='99')
+        a = self.ticket('A', uses='host')
+        self.assertEqual(self.heavy()['chosen']['label'], 'A')   # an empty lane is not gated
+        self.start(a, 'A', uses='host', uses_src='flag')
+        self.ticket('B', uses='host')
+        d = self.heavy()
+        self.assertIsNone(d['chosen'])
+        self.assertIn('load 99.0 >= 11', d['reason'])
+        hv = self.hv()
+        self.assertIn('load 99.0 >= 11', hv['waiting'])
+        self.assertEqual(hv['probe']['load'], 99.0)
+        self.env(SLOT_FAKE_LOAD='2.5')
+        self.assertEqual(self.heavy()['chosen']['label'], 'B')
+
+    def test_05b_memory_pressure_warn_or_unknown_blocks_the_second_job(self):
+        """Replaces TestPairing.test_05b (end to end): memory pressure warn, critical or unknown
+        holds the second job back; normal lets it start."""
+        self.host('A')
+        self.ticket('B', uses='host')
+        for value, want in (('2', 'memory pressure warn (2)'), ('fail', 'memory pressure unknown'),
+                            ('4', 'memory pressure critical (4)')):
+            self.env(SLOT_FAKE_MEM_PRESSURE=value)
+            d = self.heavy()
+            self.assertIsNone(d['chosen'], value)
+            self.assertIn(want, d['reason'])
+            self.assertIn(want, self.hv()['waiting'])
+        self.env(SLOT_FAKE_MEM_PRESSURE='1')
+        self.assertEqual(self.heavy()['chosen']['label'], 'B')
+
+    def test_06a_later_host_job_passes_earlier_containers_job(self):
+        """Replaces TestPairing.test_06a (end to end): a later host job passes a containers head that
+        cannot pair, and its log record says it passed one job; the head then pairs with it. C's
+        start is a real `true`, run by `slot run` in this process."""
+        self.cont('A')
+        self.ticket('B', age=0.3, uses='containers')
+        c = self.ticket('C', age=0.1, uses='host')
+        d = self.heavy()
+        self.assertEqual((d['head']['label'], d['chosen']['label']), ('B', 'C'))
+        self.assertEqual((self.hv()['passing']['label'], self.hv()['passing']['position']), ('C', 2))
+        self.drop_ticket(c)                                      # C's own `slot run` takes over:
+        with self.quiet():                                       # it queues behind B, passes it
+            self.assertEqual(self.m.main(['run', '--uses', 'host', '--label', 'C', '--', 'true']), 0)
+        with open(self.st.logpath) as f:
+            recs = [json.loads(x) for x in f]
+        self.assertEqual([(r['label'], r['passed']) for r in recs], [('C', 1)])
+        self.host('C', n=2)                                      # C in seat 2 again, held
+        self.assertIsNone(self.heavy()['chosen'])
+        self.end_seat()                                          # A ends: B pairs with C (host)
+        self.assertEqual(self.heavy()['chosen']['label'], 'B')
+
+    def test_06b_no_passing_once_head_waited_longer_than_the_window(self):
+        """Replaces TestPairing.test_06b (end to end): once the head waited longer than
+        SLOT_HEAD_PROTECT_SECONDS nothing passes it; it starts first, then the other pairs."""
+        self.env(SLOT_HEAD_PROTECT_SECONDS='1')
+        self.cont('A')
+        b = self.ticket('B', age=1.5, uses='containers')
+        self.ticket('C', age=0.1, uses='host')
+        d = self.heavy()
+        self.assertIsNone(d['chosen'])
+        self.assertTrue(d['protected'])
+        self.assertIn('head protected', d['reason'])
+        hv = self.hv()
+        self.assertTrue(hv['head_protected'])
+        self.assertIn('head protected', hv['waiting'])
+        self.assertIsNone(hv['passing'])
+        self.end_seat()
+        self.assertEqual(self.heavy()['chosen']['label'], 'B')
+        self.start(b, 'B', uses='containers', uses_src='flag')
+        self.assertEqual(self.heavy()['chosen']['label'], 'C')  # then C pairs with B
+
+    def test_06c_protected_batch_head_gets_an_empty_lane(self):
+        """Replaces TestPairing.test_06c (end to end): a protected batch head waits for an empty lane
+        and nothing passes it meanwhile; nothing pairs with it once it runs."""
+        self.env(SLOT_HEAD_PROTECT_SECONDS='1')
+        self.host('A')
+        b = self.ticket('B', age=1.5, uses='host', **{'class': 'batch'})
+        c = self.ticket('C', age=0.1, uses='host')
+        self.assertEqual(self.order(), ['C', 'B'])               # gate sorts ahead of batch
+        self.assertEqual(self.heavy()['chosen']['label'], 'C')  # head C (not protected) pairs
+        self.start(c, 'C', n=2, uses='host', uses_src='flag')
+        self.end_seat()                                          # A ends; C still runs
+        d = self.heavy()
+        self.assertEqual(d['head']['label'], 'B')
+        self.assertIsNone(d['chosen'])                           # B needs an empty lane
+        self.assertIn('it is batch', d['reason'])
+        self.assertIn('head protected', d['reason'])
+        self.end_seat(n=2)
+        self.assertEqual(self.heavy()['chosen']['label'], 'B')
+        self.start(b, 'B', uses='host', uses_src='flag', **{'class': 'batch'})
+        self.ticket('D', uses='host')                            # cannot pair with batch B
+        self.assertIsNone(self.heavy()['chosen'])
+        self.assertIn('a batch job is running', self.heavy()['reason'])
+
+    def test_06d_urgent_obeys_pairing_and_head_protection(self):
+        """Replaces TestPairing.test_06d (end to end): an urgent job still obeys the pairing rules,
+        and does not pass a protected head."""
+        self.env(SLOT_HEAD_PROTECT_SECONDS='1')
+        self.cont('A')
+        u = self.ticket('U', uses='containers', urgent=True)
+        self.assertIsNone(self.heavy()['chosen'])
+        self.assertIn('a containers job is running', self.heavy()['reason'])
+        self.end_seat()
+        self.start(u, 'U', urgent=True, uses='containers', uses_src='flag')
+        self.ticket('B', age=1.5, uses='containers')
+        self.ticket('V', age=0.1, uses='host', urgent=True)
+        q = self.hv()['queue']
+        self.assertEqual([x['label'] for x in q], ['B', 'V'])
+        self.assertTrue(q[0]['jumped_urgent'])
+        self.assertIsNone(self.heavy()['chosen'])               # V (host) may not pass B
+        self.end_seat()
+        self.assertEqual(self.heavy()['chosen']['label'], 'B')
+
+    def test_07a_hand_written_v1_holder_counts_as_containers(self):
+        """Replaces TestPairing.test_07a (end to end): a v1 holder record (no uses) counts as a
+        containers job: a host job pairs with it, a containers job waits."""
+        self.raw_seat(slot_inproc.v1_holder_fields(time.time() - 1))
+        hv = self.hv()
+        self.assertEqual((hv['holder']['uses'], hv['holder']['uses_src']), ('containers', 'v2'))
+        self.ticket('C', age=0.3, uses='containers')
+        h = self.ticket('H', age=0.1, uses='host')
+        self.assertEqual(self.heavy()['chosen']['label'], 'H')
+        self.start(h, 'H', n=2, uses='host', uses_src='flag')
+        self.assertIsNone(self.heavy()['chosen'])
+        self.end_seat()                                          # the old holder goes away
+        self.assertEqual(self.heavy()['chosen']['label'], 'C')
+
+    def test_07b_hand_written_v1_ticket_turns_pairing_off_until_it_drains(self):
+        """Replaces TestPairing.test_07b (end to end): a queued v1 ticket (no uses) turns pairing off
+        until it is gone."""
+        self.host('A')
+        old = self.raw_ticket(slot_inproc.v1_ticket_fields(time.time() - 0.5))
+        hv = self.hv()
+        self.assertEqual((hv['queue'][0]['uses'], hv['queue'][0]['v2_ticket']), ('containers', True))
+        self.ticket('B', uses='host')
+        self.assertIn('v1/v2-format ticket queued', self.heavy()['reason'])
+        self.assertIn('v1/v2-format ticket queued', self.hv()['waiting'])
+        self.drop_ticket(old)                                    # the old ticket's owner is gone
+        self.assertEqual(self.heavy()['chosen']['label'], 'B')
+
+    def test_08a_kill_switch_file_restores_one_heavy_job(self):
+        """Replaces TestPairing.test_08a (end to end): heavy_max=1 in the file means one heavy job;
+        back to 2, the second starts."""
+        self.write_state('heavy_max', '1\n')
+        self.host('A')
+        self.ticket('B', uses='host')
+        self.assertIn('heavy_max=1', self.heavy()['reason'])
+        hv = self.hv()
+        self.assertEqual(hv['heavy_max'], 1)
+        self.assertIn('heavy_max=1', hv['waiting'])
+        self.write_state('heavy_max', '2\n')
+        self.assertEqual(self.heavy()['chosen']['label'], 'B')
 
 
 if __name__ == '__main__':

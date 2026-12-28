@@ -491,8 +491,8 @@ Details in `slot --help` under STATE LAYOUT.
 ## Running the tests
 
 ```
-plugins/slot/tests/run-slot-tests.sh            # the whole suite, about 2 minutes (two processes at once)
-SLOT_TEST_JOBS=1 plugins/slot/tests/run-slot-tests.sh   # one process, about 3.5 minutes
+plugins/slot/tests/run-slot-tests.sh            # the whole suite, about 1.5 minutes (two processes at once)
+SLOT_TEST_JOBS=1 plugins/slot/tests/run-slot-tests.sh   # one process, about 3 minutes
 SLOT_TEST_TMPDIR=/some/scratch plugins/slot/tests/run-slot-tests.sh
 plugins/slot/tests/run-slot-tests.sh /path/to/another/slot
 ```

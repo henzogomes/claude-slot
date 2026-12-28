@@ -82,7 +82,7 @@ class Locks(unittest.TestCase):
 
     def env(self, owner=None, **kv):
         e = dict(BASE_ENV, SLOT_STATE_DIR=self.state, HOME=self.home, SLOT_OWNER_POLL='0.2',
-                 SLOT_SKIP_FOREIGN_CHECK='1', SLOT_QUEUE_POLL='0.2', SLOT_METER='0', SLOT_KEEP_AWAKE='0',
+                 SLOT_SKIP_FOREIGN_CHECK='1', SLOT_QUEUE_POLL='0.05', SLOT_METER='0', SLOT_KEEP_AWAKE='0',
                  SLOT_RULES=os.path.join(self.base, 'no-rules.json'), SLOT_LOAD_MAX_SECONDS='0',
                  SLOT_OWNER_GRACE='0', SLOT_CLAUDE_SESSIONS_DIR=self.sessions, SLOT_DAEMON_SCAN_FILE=self.scan)
         if owner is not None:
@@ -193,7 +193,7 @@ class Locks(unittest.TestCase):
         self.assertEqual(self.slot(['lock', 'release', 'dev-server'], self.env(a)).returncode, 0)
         self.assertEqual(pb.wait(timeout=15), 0)
         self.assertEqual(self.holder('dev-server')['label'], 'b')
-        time.sleep(1)
+        time.sleep(0.3)
         self.assertIsNone(pc.poll())                                  # c still waits
         self.assertEqual(self.slot(['lock', 'release', 'dev-server'], self.env(b)).returncode, 0)
         self.assertEqual(pc.wait(timeout=15), 0)
@@ -232,41 +232,6 @@ class Locks(unittest.TestCase):
         r = self.slot(['lock', 'release', 'browser'], self.env(bg, **env))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIsNone(self.holder('browser', **env))
-
-    def test_owner_gone_waits_for_the_grace(self):
-        a = self.owner('sess-a')
-        env = self.env(a, SLOT_OWNER_GRACE='60')
-        self.assertEqual(self.slot(['lock', 'acquire', 'browser'], env).returncode, 0)
-        self.end_owner(a)
-        time.sleep(0.5)
-        self.assertTrue(wait_for(lambda: (self.holder('browser', SLOT_OWNER_GRACE='60') or {}).get('owner_missing'),
-                                 timeout=5))
-        self.assertIsNotNone(self.holder('browser', SLOT_OWNER_GRACE='60'))    # kept during the grace
-        self.assertIsNone(self.holder('browser'))                    # a zero grace frees it
-
-    def test_max_hold(self):
-        a, b = self.owner('sess-a'), self.owner('sess-b')
-        r = self.slot(['lock', 'acquire', 'browser', '--max-hold', '1'], self.env(a))
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertLessEqual(self.holder('browser')['expires_in_s'], 1)
-        r = self.slot(['lock', 'acquire', 'browser', '--max-wait', '10'], self.env(b))
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.holder('browser')['owner_pid'], b.pid)
-        self.assertEqual([e.get('why') for e in self.events() if e['event'] == 'freed'], ['max hold reached'])
-        self.assertEqual(self.slot(['lock', 'acquire', 'x', '--max-hold', '0'], self.env(a)).returncode, 2)
-        self.assertEqual(self.slot(['lock', 'acquire', 'x'], self.env(a, SLOT_LOCK_MAX_HOLD='30')).returncode, 0)
-        self.assertEqual(self.holder('x')['max_hold'], 30)
-
-    def test_bad_names_and_usage(self):
-        self.assertEqual(self.slot(['lock', 'acquire', '-x'], self.env()).returncode, 2)   # an option to argparse
-        for bad in ('a/b', '..', '_x', 'x' * 65):
-            r = self.slot(['lock', 'acquire', bad], self.env())
-            self.assertEqual(r.returncode, 2, bad)
-            self.assertIn('invalid lock name', r.stderr)
-            r = self.slot(['run', '--lock', bad, '--', 'true'], self.env())
-            self.assertEqual(r.returncode, 2, bad)
-        self.assertFalse(os.path.exists(os.path.join(self.state, 'locks', 'a')))
-        self.assertEqual(self.slot(['lock'], self.env()).returncode, 2)
 
     def test_without_claude_pid_the_shell_owns_the_lease(self):
         """Outside Claude Code the lease belongs to the process that ran slot (a terminal's shell):
@@ -482,6 +447,104 @@ class Locks(unittest.TestCase):
         st = json.loads(self.slot(['status', '--json'], self.env()).stdout)
         self.assertEqual(st['locks'], [])
         self.assertIn('none', self.slot(['lock', 'status'], self.env()).stdout)
+
+
+
+# ------------------------------------------------------------------------------ in-process twins
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # the shared harness, from THIS folder only
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import slot_inproc  # noqa: E402
+
+
+class LocksUnit(slot_inproc.InProcess):
+    """slot lock in this process (bin/slot's own cmd_lock and lease checks)."""
+
+    def setUp(self):
+        slot_inproc.InProcess.setUp(self)
+        self.m = slot_inproc.slot_module()
+        self.sessions = os.path.join(self.tmp, 'home', '.claude', 'sessions')
+        os.makedirs(self.sessions)
+        scan = os.path.join(self.tmp, 'daemons.txt')             # no claude daemons
+        open(scan, 'w').close()
+        self.env(HOME=os.path.join(self.tmp, 'home'), SLOT_CLAUDE_SESSIONS_DIR=self.sessions,
+                 SLOT_DAEMON_SCAN_FILE=scan, SLOT_OWNER_POLL='0.2', SLOT_OWNER_GRACE='0')
+
+    def slot(self, *argv):
+        """(exit code, stderr) of `slot ARGV` run in this process; argparse errors exit 2."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            try:
+                code = self.m.main(list(argv))
+            except SystemExit as e:
+                code = e.code
+        return code, err.getvalue()
+
+    def holder(self, name):
+        for x in self.m.locks_status(self.st, time.time()):
+            if x['name'] == name:
+                return x['holder']
+        return None
+
+    def events(self):
+        try:
+            with open(self.st.lock_log) as f:
+                return [json.loads(x) for x in f if x.strip()]
+        except OSError:
+            return []
+
+    def test_max_hold(self):
+        """Replaces Locks.test_max_hold (end to end): a lease ends when its max hold is reached (the
+        next owner takes it, `freed` is logged); --max-hold 0 is refused; SLOT_LOCK_MAX_HOLD sets the
+        default."""
+        lk = self.m.NamedLock(self.st, 'browser')
+        lk.ensure()
+        now = time.time()
+        rec = self.m.lock_lease_record(lk, 'x', self.m.lock_owner(), 1.0, False, now)
+        self.assertEqual(rec['expires_at'], now + 1.0)
+        self.assertEqual(self.m.lease_check(dict(rec), now + 0.5), (True, None))
+        self.assertEqual(self.m.lease_check(dict(rec), now + 1.0), (False, 'max hold reached'))
+        self.m.atomic_write_json(lk.holderpath, self.m.lock_lease_record(
+            lk, 'x', self.m.lock_owner(), 1.0, False, now - 2.0))
+        self.assertEqual(self.m.lock_holder(self.st, lk, write=True), (None, 'max hold reached'))
+        self.assertEqual([e.get('why') for e in self.events() if e['event'] == 'freed'], ['max hold reached'])
+        self.assertEqual(self.slot('lock', 'acquire', 'browser')[0], 0)    # the next owner gets it
+        self.assertEqual(self.slot('lock', 'acquire', 'x', '--max-hold', '0')[0], 2)
+        self.env(SLOT_LOCK_MAX_HOLD='30')
+        self.assertEqual(self.slot('lock', 'acquire', 'x')[0], 0)
+        self.assertEqual(self.holder('x')['max_hold'], 30)
+
+    def test_bad_names_and_usage(self):
+        """Replaces Locks.test_bad_names_and_usage (one CLI process per call): bad lock names and a
+        bare `slot lock` are usage errors (exit 2) and create nothing."""
+        self.assertEqual(self.slot('lock', 'acquire', '-x')[0], 2)   # an option to argparse
+        for bad in ('a/b', '..', '_x', 'x' * 65):
+            code, err = self.slot('lock', 'acquire', bad)
+            self.assertEqual(code, 2, bad)
+            self.assertIn('invalid lock name', err)
+            self.assertEqual(self.slot('run', '--lock', bad, '--', 'true')[0], 2, bad)
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'locks', 'a')))
+        self.assertEqual(self.slot('lock')[0], 2)
+
+    def test_owner_gone_waits_for_the_grace(self):
+        """Replaces Locks.test_owner_gone_waits_for_the_grace (end to end): a lease whose session is
+        gone is kept for SLOT_OWNER_GRACE seconds (shown as owner_missing), and freed without one."""
+        owner = subprocess.Popen(['sleep', '600'])
+        self.addCleanup(lambda: (owner.poll() is None and os.kill(owner.pid, signal.SIGKILL), owner.wait()))
+        with open(os.path.join(self.sessions, '%d.json' % owner.pid), 'w') as f:
+            json.dump({'pid': owner.pid, 'cwd': os.path.join(self.tmp, 'project-a'), 'kind': 'interactive',
+                       'name': 'sess-a'}, f)
+        self.env(CLAUDE_PID=owner.pid, SLOT_OWNER_GRACE='60')
+        self.assertEqual(self.slot('lock', 'acquire', 'browser')[0], 0)
+        os.kill(owner.pid, signal.SIGKILL)
+        owner.wait()
+        lk = self.m.NamedLock(self.st, 'browser')
+        h, why = self.m.lock_holder(self.st, lk, write=True, force=True)
+        self.assertIsNotNone(h)                                  # kept during the grace
+        self.assertTrue(self.holder('browser')['owner_missing'])
+        self.env(SLOT_OWNER_GRACE='0')                           # a zero grace frees it
+        self.assertEqual(self.m.lock_holder(self.st, lk, write=True, force=True), (None, 'session gone'))
+        self.assertIsNone(self.holder('browser'))
 
 
 if __name__ == '__main__':

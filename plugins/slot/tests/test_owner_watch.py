@@ -530,16 +530,6 @@ class WatchFollowsBgSession(SessionsFolder, unittest.TestCase):
         self.assertEqual((w.moved_to, w.kept_by), (None, None))
         self.assertEqual(self.daemon_calls, [])
 
-    def test_a_bg_file_written_after_a_second_is_found(self):
-        owner, w = self.watch(grace=5.0)
-        self.lose(owner)
-        self.assertFalse(w.check(force=True))
-        time.sleep(1.0)
-        bg = self.live()
-        write_session(self.dir, bg.pid, 'bg', self.proj)
-        self.assertFalse(w.check(force=True))
-        self.assertEqual(w.moved_to, bg.pid)
-
     def test_bad_bg_file_falls_back_to_the_daemon_rule(self):
         owner, w = self.watch()
         bg = self.live()
@@ -718,7 +708,7 @@ class Wrapper(unittest.TestCase):
 
     def env(self, **kv):
         e = dict(BASE_ENV, SLOT_STATE_DIR=self.state, HOME=self.home, SLOT_OWNER_POLL='0.3',
-                 SLOT_SKIP_FOREIGN_CHECK='1', SLOT_QUEUE_POLL='0.3', SLOT_METER='0', SLOT_KEEP_AWAKE='0',
+                 SLOT_SKIP_FOREIGN_CHECK='1', SLOT_QUEUE_POLL='0.05', SLOT_METER='0', SLOT_KEEP_AWAKE='0',
                  SLOT_RULES=os.path.join(self.base, 'no-rules.json'), SLOT_LOAD_MAX_SECONDS='0',
                  SLOT_OWNER_GRACE='0', SLOT_CLAUDE_SESSIONS_DIR=self.sessions,
                  SLOT_DAEMON_SCAN_FILE=self.scan)
@@ -1086,6 +1076,40 @@ class Wrapper(unittest.TestCase):
             self.assertEqual(blocker.wait(timeout=20), 0)
         finally:
             end_owner(owner)
+
+
+from unittest import mock  # noqa: E402
+
+
+class WatchFollowsBgSessionUnit(SessionsFolder, unittest.TestCase):
+    """WatchFollowsBgSession tests on a test clock instead of real waits."""
+
+    def test_a_bg_file_written_after_a_second_is_found(self):
+        """Replaces WatchFollowsBgSession.test_a_bg_file_written_after_a_second_is_found (which
+        slept 1 s): the owner is missing, inside its grace; a bg session file written a second later
+        (on the watch's clock) is still found and followed."""
+        clock = [0.0]
+
+        class Clock(object):
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def monotonic(self):
+                return time.monotonic() + clock[0]
+        with mock.patch.object(m, 'time', Clock()):
+            owner, w = self.watch(grace=5.0)
+            self.lose(owner)
+            self.assertFalse(w.check(force=True))
+            clock[0] += 1.0
+            bg = self.live()
+            write_session(self.dir, bg.pid, 'bg', self.proj)
+            self.assertFalse(w.check(force=True))
+            self.assertEqual(w.moved_to, bg.pid)
+
+
+for _n in ('setUp', 'tearDown', 'watch', 'lose'):
+    setattr(WatchFollowsBgSessionUnit, _n, WatchFollowsBgSession.__dict__[_n])
+
 
 if __name__ == '__main__':
     unittest.main()

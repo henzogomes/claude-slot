@@ -100,40 +100,6 @@ class TestLane(LowCpu):
         self.assertFalse(r['W']['cpu_busy'])
         self.assertEqual(r['H']['paired_with'], [])        # not a heavy partner
 
-    def test_02_two_seats_and_the_third_waits(self):
-        a = self.low('W1')
-        self.wait_event('S', 'W1')
-        b = self.low('W2')
-        self.wait_event('S', 'W2', timeout=15)
-        c = self.low('W3')
-        self.waits('W3', r'\(waiting: 2 lowcpu jobs running \(max 2\)\)')
-        lc = self.lc(self.status('--json'))
-        self.assertEqual((lc['running'], lc['lowcpu_max'], lc['lowcpu_max_src']), (2, 2, 'default'))
-        self.assertEqual([q['label'] for q in lc['queue']], ['W3'])
-        out = self.status()
-        for s in ('lowcpu 2/2 busy', 'LOWCPU QUEUE · 1 waiting', '2 lowcpu jobs running'):
-            self.assertIn(s, out)
-        verbose = self.status(env=self.env(SLOT_STATUS_VERBOSE='1'))
-        for s in ("lowcpu holder: 'W1'", "lowcpu holder 2: 'W2'",
-                  'lowcpu lane: 2 running, lowcpu max 2 (default)'):
-            self.assertIn(s, verbose)
-        self.release('W1')
-        self.wait_event('S', 'W3', timeout=15)
-        self.release('W2')
-        self.release('W3')
-        self.finish_all(a, b, c)
-
-    def test_03_kill_switch_one_seat(self):
-        self.write_state('lowcpu_max', '1\n')
-        a = self.low('W1')
-        self.wait_event('S', 'W1')
-        b = self.low('W2')
-        self.waits('W2', r'lowcpu_max=1, file ')
-        self.release('W1')
-        self.wait_event('S', 'W2', timeout=15)
-        self.release('W2')
-        self.finish_all(a, b)
-
     def test_04_kill_switch_zero_sends_the_job_to_the_heavy_lane(self):
         self.write_state('lowcpu_max', '0\n')
         a = self.low('W')
@@ -322,7 +288,7 @@ class TestGuard(LowCpu):
         self.waits('W2', why)                                # not only the head says why
         self.assertRegex(self.lc(self.status('--json'))['waiting'], why)
         self.assertRegex(self.status(), r'LOWCPU QUEUE · 2 waiting · ' + why)
-        time.sleep(2)
+        time.sleep(0.5)
         self.assertFalse(self.has_event('S', 'W1') or self.has_event('S', 'W2'))
         self.release('B')
         for ident in ('H', 'W1', 'W2'):
@@ -351,19 +317,6 @@ class TestGuard(LowCpu):
         for ident in ('A', 'H', 'W'):
             self.release(ident)
         self.finish_all(a, b, h, w)
-
-    def test_22_heavy_max_two_leaves_room_for_one_heavy_job_beside_a_busy_one(self):
-        env = self.env(SLOT_HEAVY_MAX='2')
-        a = self.py_job('B', BUSY, env=env)
-        self.wait_text(self.err_path('B'), r"lowcpu job 'B' is using the processor")
-        h1 = self.run_flag('H1', opts=['--uses', 'host'], env=env)
-        self.wait_event('S', 'H1', timeout=15)
-        self.assertTrue(self.lc(self.status('--json', env=env))['holders'][0]['cpu_busy'])
-        h2 = self.run_flag('H2', opts=['--uses', 'host'], env=env)
-        self.waits('H2', r"the lowcpu job 'B' is using the processor: it counts as a heavy job \(heavy_max=2")
-        for ident in ('B', 'H1', 'H2'):
-            self.release(ident)
-        self.finish_all(a, h1, h2)
 
     def test_23_the_mark_clears_and_the_lane_opens_when_the_job_calms_down(self):
         a = self.py_job('B', BUSY_THEN_CALM)
@@ -517,6 +470,84 @@ class TestStats(unittest.TestCase):
         self.assertIn('5 jobs (1 heavy, 1 light, 3 lowcpu)', out)
         self.assertRegex(out, r'(?m)^\s+lowcpu\s+3\s')
         self.assertRegex(out, r'integration run\s+repo\s+3\s+lowcpu\s')
+
+
+
+# ------------------------------------------------------------------------------ in-process twins
+# The lowcpu seat and guard decisions above, checked in this process against the state files
+# wrappers write (slot_inproc.py). Each test has the name of the end-to-end test it replaced.
+
+import slot_inproc  # noqa: E402
+
+
+class LowCpuUnit(slot_inproc.InProcess):
+    ENV = dict(slot_inproc.InProcess.ENV, SLOT_HEAVY_MAX='1', SLOT_STATUS_VERBOSE='0', SLOT_FAKE_LOAD='1',
+               SLOT_FAKE_MEM_PRESSURE='1', SLOT_LOWCPU_SAMPLE='0.2', SLOT_LOWCPU_WINDOW='1.5',
+               SLOT_LOWCPU_BUSY_PCT='40')
+
+    def low(self, label, n=1, **kw):
+        return self.seat(label, lane='lowcpu', n=n, **kw)
+
+    def lc(self):
+        return self.status()['lanes']['lowcpu']
+
+    def eligible(self):
+        return [t['label'] for t in self.light('lowcpu')['eligible']]
+
+    def wait_line(self, ticket_path):
+        with self.quiet(), self.assertRaises(self.m.WaitTimeout):
+            self.m.wait_turn_light(self.st, ticket_path, time.time() + 0.05, lambda s, d: None,
+                                   None, lane=self.st.lowcpu)
+        return self.said
+
+
+class TestLaneUnit(LowCpuUnit):
+    def test_02_two_seats_and_the_third_waits(self):
+        """Replaces TestLane.test_02 (end to end): two lowcpu seats; the third job waits, says why,
+        shows in `slot status`, and takes the first seat that frees."""
+        self.low('W1', n=1, age=2.0)
+        self.low('W2', n=2, age=1.0)
+        w3 = self.ticket('W3', lane='lowcpu')
+        self.assertRegex(self.wait_line(w3), r'\(waiting: 2 lowcpu jobs running \(max 2\)\)')
+        lc = self.lc()
+        self.assertEqual((lc['running'], lc['lowcpu_max'], lc['lowcpu_max_src']), (2, 2, 'default'))
+        self.assertEqual([q['label'] for q in lc['queue']], ['W3'])
+        out = self.status_text()
+        for s in ('lowcpu 2/2 busy', 'LOWCPU QUEUE · 1 waiting', '2 lowcpu jobs running'):
+            self.assertIn(s, out)
+        verbose = self.status_text(verbose=True)
+        for s in ("lowcpu holder: 'W1'", "lowcpu holder 2: 'W2'",
+                  'lowcpu lane: 2 running, lowcpu max 2 (default)'):
+            self.assertIn(s, verbose)
+        self.end_seat('lowcpu', 1)
+        self.assertEqual(self.eligible(), ['W3'])
+
+    def test_03_kill_switch_one_seat(self):
+        """Replaces TestLane.test_03 (end to end): lowcpu_max=1 in the file leaves one lowcpu seat."""
+        self.write_state('lowcpu_max', '1\n')
+        self.low('W1')
+        w2 = self.ticket('W2', lane='lowcpu')
+        self.assertEqual(self.eligible(), [])
+        self.assertIn('lowcpu_max=1, file ', self.wait_line(w2))
+        self.end_seat('lowcpu')
+        self.assertEqual(self.eligible(), ['W2'])
+
+
+class TestGuardUnit(LowCpuUnit):
+    def test_22_heavy_max_two_leaves_room_for_one_heavy_job_beside_a_busy_one(self):
+        """Replaces TestGuard.test_22 (end to end): with SLOT_HEAVY_MAX=2 a busy lowcpu job takes one
+        of the two heavy places: one heavy job starts beside it, a second waits."""
+        self.env(SLOT_HEAVY_MAX='2')
+        self.low('B', cpu_busy=True, cpu_pct=95.0)
+        h1 = self.ticket('H1', uses='host')
+        self.assertEqual(self.heavy()['chosen']['label'], 'H1')
+        self.start(h1, 'H1', uses='host')
+        self.assertTrue(self.lc()['holders'][0]['cpu_busy'])
+        self.ticket('H2', uses='host')
+        d = self.heavy()
+        self.assertIsNone(d['chosen'])
+        self.assertRegex(d['reason'], r"the lowcpu job 'B' is using the processor: it counts as a heavy job "
+                                      r"\(heavy_max=2")
 
 
 if __name__ == '__main__':
