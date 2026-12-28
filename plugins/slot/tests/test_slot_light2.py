@@ -412,8 +412,8 @@ class TestSeatRelease(Light2):
 
 class TestGateAndInvariants(Light2):
     def test_09_exit_codes_pass_through(self):
-        a = self.slot('run', '--weight', 'light', '--', 'sh', '-c', 'sleep 0.5; exit 5')
-        b = self.slot('run', '--weight', 'light', '--', 'sh', '-c', 'sleep 0.5; exit 7')
+        a = self.slot('run', '--weight', 'light', '--', 'sh', '-c', 'sleep 0.1; exit 5')
+        b = self.slot('run', '--weight', 'light', '--', 'sh', '-c', 'sleep 0.1; exit 7')
         self.assertEqual((self.finish(a)[0], self.finish(b)[0]), (5, 7))
         # a parked job returns its own command's code (here the nested child's code)
         env = self.env(SLOT_LIGHT_MAX='1')
@@ -443,7 +443,7 @@ class TestGateAndInvariants(Light2):
         self.wait_event('S', 'X1')
         self.wait_event('S', 'X2', timeout=15)
         marker = os.path.join(self.tmp, 'must-not-exist')
-        z = self.slot('run', '--weight', 'light', '--max-wait', '1', '--', 'sh', '-c',
+        z = self.slot('run', '--weight', 'light', '--max-wait', '0.3', '--', 'sh', '-c',
                       'echo > "$0"', marker)
         self.assertEqual(self.finish(z)[0], 124)
         self.assertFalse(os.path.exists(marker))

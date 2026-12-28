@@ -718,7 +718,7 @@ class Wrapper(unittest.TestCase):
 
     def env(self, **kv):
         e = dict(BASE_ENV, SLOT_STATE_DIR=self.state, HOME=self.home, SLOT_OWNER_POLL='0.3',
-                 SLOT_SKIP_FOREIGN_CHECK='1', SLOT_QUEUE_POLL='0.3', SLOT_METER='0', SLOT_KEEP_AWAKE='0',
+                 SLOT_SKIP_FOREIGN_CHECK='1', SLOT_QUEUE_POLL='0.05', SLOT_METER='0', SLOT_KEEP_AWAKE='0',
                  SLOT_RULES=os.path.join(self.base, 'no-rules.json'), SLOT_LOAD_MAX_SECONDS='0',
                  SLOT_OWNER_GRACE='0', SLOT_CLAUDE_SESSIONS_DIR=self.sessions,
                  SLOT_DAEMON_SCAN_FILE=self.scan)

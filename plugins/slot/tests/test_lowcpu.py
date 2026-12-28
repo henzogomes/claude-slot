@@ -323,7 +323,7 @@ class TestGuard(LowCpu):
         self.waits('W2', why)                                # not only the head says why
         self.assertRegex(self.lc(self.status('--json'))['waiting'], why)
         self.assertRegex(self.status(), r'LOWCPU QUEUE · 2 waiting · ' + why)
-        time.sleep(2)
+        time.sleep(0.5)
         self.assertFalse(self.has_event('S', 'W1') or self.has_event('S', 'W2'))
         self.release('B')
         for ident in ('H', 'W1', 'W2'):

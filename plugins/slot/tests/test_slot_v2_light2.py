@@ -101,7 +101,7 @@ class SlotTestCase(unittest.TestCase):
         for k in ('SLOT_HELD', 'SLOT_BATCH_MAX_WAIT', 'SLOT_OVERDUE_SECONDS'):
             e.pop(k, None)
         e.update(SLOT_STATE_DIR=self.state, SLOT_SKIP_FOREIGN_CHECK='1', SLOT_LOAD_MAX_SECONDS='0',
-                 SLOT_QUEUE_POLL='0.3')
+                 SLOT_QUEUE_POLL='0.05')
         # the 2026-12-10 defaults (no load checks, shortest-job-first, automatic light lane) are
         # off here: these suites test the earlier queue semantics
         e.update(SLOT_HEAVY_LOAD_CHECK='1', SLOT_LIGHT_LOAD_CHECK='1', SLOT_SJF='0', SLOT_AUTO_LIGHT='0')
@@ -414,7 +414,7 @@ class TestSlot(SlotTestCase):
         self.wait_event('S', 'H')
         marker = os.path.join(self.tmp, 'must-not-exist')
         t0 = time.time()
-        p = self.slot('run', '--max-wait', '1', '--', 'sh', '-c', 'echo ran > "$0"', marker)
+        p = self.slot('run', '--max-wait', '0.3', '--', 'sh', '-c', 'echo ran > "$0"', marker)
         rc, _, err = self.finish(p)
         self.assertEqual(rc, 124, err)
         self.assertLess(time.time() - t0, 6.0)
@@ -476,7 +476,7 @@ class TestSlot(SlotTestCase):
         self.assertIn('OVERDUE', out)
         rc, out, _ = self.finish(self.slot('status', '--json', env=self.env(SLOT_OVERDUE_SECONDS='0')))
         self.assertTrue(json.loads(out)['overdue'])
-        time.sleep(max(0.0, 1.2 - (time.time() - queued)))   # the waiter's wait_s is checked below
+        time.sleep(max(0.0, 0.4 - (time.time() - queued)))   # the waiter's wait_s is checked below
         self.release('the-holder')
         for p in (h, w):
             self.assertEqual(self.finish(p)[0], 0)
@@ -493,7 +493,7 @@ class TestSlot(SlotTestCase):
         for k in ('ts', 'label', 'class', 'cwd', 'pid', 'queued_at', 'started_at', 'ended_at',
                   'wait_s', 'run_s', 'exit', 'cmd'):
             self.assertIn(k, raw[0])
-        self.assertGreater(raw[1]['wait_s'], 1.0)
+        self.assertGreater(raw[1]['wait_s'], 0.3)
 
     # (11)
     @unittest.skipIf(os.geteuid() == 0, 'root ignores directory permissions')
@@ -713,7 +713,7 @@ class TestSlotV2(SlotTestCase):
         self.assertNotIn('gated', self.err_text(errp))
 
     def test_d8_gate_honours_max_wait(self):
-        p, errp = self.slot_err('run', '--weight', 'light', '--max-wait', '1', '--',
+        p, errp = self.slot_err('run', '--weight', 'light', '--max-wait', '0.3', '--',
                                 *self.job('G', 0.1), env=self.gate_env(SLOT_FAKE_LOAD='99'))
         self.assertEqual(p.wait(timeout=30), 124)
         self.assertFalse(self.has_event('S', 'G'))
@@ -1152,7 +1152,7 @@ class TestSlotV2Unit(slot_inproc.InProcess):
     def test_d9_light_queue_head_is_gated_and_others_wait_behind_it(self):
         """Replaces TestSlotV2.test_d9 (end to end): only the head of the light queue asks the gate;
         the ticket behind it waits without asking, and nobody holds a seat meanwhile."""
-        g1 = self.ticket('G1', lane='light', age=0.5)
+        self.ticket('G1', lane='light', age=0.5)
         g2 = self.ticket('G2', lane='light', age=0.1)
         d = self.light()
         self.assertEqual([t['label'] for t in d['eligible']], ['G1'])
@@ -1167,7 +1167,6 @@ class TestSlotV2Unit(slot_inproc.InProcess):
         self.env(SLOT_FAKE_LOAD='0.1')
         with self.quiet():
             self.assertTrue(gate1.open(time.time() + 1))
-        self.assertTrue(g1 and g2)
 
     def test_d11_default_light_load_max_is_the_core_count(self):
         """Replaces TestSlotV2.test_d11 (end to end): without SLOT_LIGHT_LOAD_MAX the light gate's

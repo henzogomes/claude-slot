@@ -82,7 +82,7 @@ class Locks(unittest.TestCase):
 
     def env(self, owner=None, **kv):
         e = dict(BASE_ENV, SLOT_STATE_DIR=self.state, HOME=self.home, SLOT_OWNER_POLL='0.2',
-                 SLOT_SKIP_FOREIGN_CHECK='1', SLOT_QUEUE_POLL='0.2', SLOT_METER='0', SLOT_KEEP_AWAKE='0',
+                 SLOT_SKIP_FOREIGN_CHECK='1', SLOT_QUEUE_POLL='0.05', SLOT_METER='0', SLOT_KEEP_AWAKE='0',
                  SLOT_RULES=os.path.join(self.base, 'no-rules.json'), SLOT_LOAD_MAX_SECONDS='0',
                  SLOT_OWNER_GRACE='0', SLOT_CLAUDE_SESSIONS_DIR=self.sessions, SLOT_DAEMON_SCAN_FILE=self.scan)
         if owner is not None:
@@ -193,7 +193,7 @@ class Locks(unittest.TestCase):
         self.assertEqual(self.slot(['lock', 'release', 'dev-server'], self.env(a)).returncode, 0)
         self.assertEqual(pb.wait(timeout=15), 0)
         self.assertEqual(self.holder('dev-server')['label'], 'b')
-        time.sleep(1)
+        time.sleep(0.3)
         self.assertIsNone(pc.poll())                                  # c still waits
         self.assertEqual(self.slot(['lock', 'release', 'dev-server'], self.env(b)).returncode, 0)
         self.assertEqual(pc.wait(timeout=15), 0)

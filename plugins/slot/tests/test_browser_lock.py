@@ -63,7 +63,7 @@ class Hook(unittest.TestCase):
 
     def env(self, owner=None, **kv):
         e = dict(BASE_ENV, SLOT_STATE_DIR=self.state, HOME=self.home, SLOT_OWNER_POLL='0.2',
-                 SLOT_QUEUE_POLL='0.2', SLOT_RULES=self.rules, SLOT_OWNER_GRACE='0',
+                 SLOT_QUEUE_POLL='0.05', SLOT_RULES=self.rules, SLOT_OWNER_GRACE='0',
                  SLOT_CLAUDE_SESSIONS_DIR=self.sessions, SLOT_DAEMON_SCAN_FILE=self.scan)
         if owner is not None:
             e['CLAUDE_PID'] = str(owner.pid)
@@ -180,7 +180,7 @@ class Hook(unittest.TestCase):
         go when the session itself is gone."""
         a = self.owner('a')
         self.hook('PreToolUse', NAV, self.env(a))
-        time.sleep(1.0)                                               # > grace (0) + a few owner polls
+        time.sleep(0.6)                                               # > grace (0) + a few owner polls
         h = self.holder()
         self.assertIsNotNone(h)
         self.assertEqual(h['owner_pid'], a.pid)
@@ -261,7 +261,7 @@ class Hook(unittest.TestCase):
         self.hook('PreToolUse', NAV, self.env(a))
         self.write_rules({'browser_lock': {'max_wait': 30}})
         p = self.spawn_hook('PreToolUse', NAV, self.env(b), session='id-b')
-        time.sleep(1.0)
+        time.sleep(0.3)
         self.assertIsNone(p.poll())                                   # waits while a holds it
         r, out = self.hook('PostToolUse', CLOSE, self.env(a))
         self.assertIsNone(out)

@@ -116,7 +116,7 @@ class Cli(unittest.TestCase):
                         SLOT_AUTO_LIGHT='0')
 
     def run_job(self, env):
-        p = subprocess.run([sys.executable, SLOT, 'run', '--label', 'j', '--', 'sleep', '1'], env=env,
+        p = subprocess.run([sys.executable, SLOT, 'run', '--label', 'j', '--', 'sleep', '0.3'], env=env,
                            cwd=self.dir, capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         with open(os.path.join(self.state, 'log.jsonl')) as f:
