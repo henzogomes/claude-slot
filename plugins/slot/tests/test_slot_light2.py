@@ -181,35 +181,35 @@ class TestTwoLightSeats(Light2):
         log = {r['label']: r for r in self.read_log()}
         self.assertEqual((log['L1']['light_max'], log['L2']['light_max']), (2, 2))
 
-    def test_04b_light_max_env_wins_and_invalid_file_counts_as_one(self):
-        km = os.path.join(self.state, 'light_max')
-        os.makedirs(self.state, exist_ok=True)
-        self.atomic_write(km, 'banana')
-        a = self.light('L1')
-        self.wait_event('S', 'L1')
-        b = self.light('L2')
-        self.wait_light_queue(1)
-        self.waits('L2', r'light_max=1, file .*invalid')
-        lt = self.lt(self.status('--json'))
-        self.assertEqual(lt['light_max'], 1)
-        self.assertIn('(invalid)', lt['light_max_src'])
-        self.release('L1')
-        self.wait_event('S', 'L2', timeout=15)
-        # env var wins over the file: with nobody queued ahead, this one uses the second seat.
-        # (Processes with DIFFERENT caps queued together may reorder; real use shares the file.)
-        c = self.light('L3', env=self.env(SLOT_LIGHT_MAX='2'))
-        self.wait_event('S', 'L3', timeout=15)
-        self.release('L2')
-        self.release('L3')
-        self.finish_all(a, b, c)
-        self.assertFalse(self.overlapped('L1', 'L2'))
-        self.assertTrue(self.overlapped('L2', 'L3'))
-        # SLOT_LIGHT_MAX=1 alone: strictly one at a time
-        os.unlink(km)
-        e1 = self.env(SLOT_LIGHT_MAX='1')
-        ps = [self.run_job('S%d' % i, 0.3, opts=['--weight', 'light'], env=e1) for i in range(4)]
-        self.finish_all(*ps)
-        self.assertEqual(self.max_overlap('S'), 1)
+    def test_04b_kill_switch_env_wins_and_invalid_file_counts_as_one(self):
+        """The heavy and light seat counts (lowcpu: test_lowcpu test_05). The env var wins over the
+        file, both ways; a value that is not a number fails safe to one seat; the top is two."""
+        m = base.load_slot_module()
+        for lane, default in (('heavy', 1), ('light', 2)):
+            var = 'SLOT_%s_MAX' % lane.upper()
+            path = os.path.join(self.tmp, lane + '_max')
+            st = type('St', (), {lane + '_max_path': path})()
+            capacity = getattr(m, lane + '_capacity')
+            saved = os.environ.pop(var, None)
+            try:
+                self.assertEqual(capacity(st), (default, 'default'), lane)
+                for text, want in (('1', 1), ('2', 2), ('9', 2), ('0', 1), ('garbage', 1), ('inf', 1)):
+                    with open(path, 'w') as f:
+                        f.write(text)
+                    self.assertEqual(capacity(st)[0], want, (lane, text))
+                self.assertEqual(capacity(st)[1], 'file %s (invalid)' % path)
+                with open(path, 'w') as f:
+                    f.write('1')
+                os.environ[var] = '2'
+                self.assertEqual(capacity(st), (2, 'env ' + var))
+                with open(path, 'w') as f:
+                    f.write('2')
+                os.environ[var] = '1'
+                self.assertEqual(capacity(st), (1, 'env ' + var))
+            finally:
+                os.environ.pop(var, None)
+                if saved is not None:
+                    os.environ[var] = saved
 
     @unittest.skipUnless(os.path.exists(SLOT_V3), 'v3 fixture missing')
     def test_05_old_format_light_ticket_blocks_the_second_seat(self):

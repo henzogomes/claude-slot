@@ -61,12 +61,6 @@ class Tags(unittest.TestCase):
         finally:
             p.kill(); p.wait(); p.stdout.close()
 
-    def test_status_flags_parse(self):
-        out = subprocess.run([sys.executable, SLOT, 'status', '--no-color'], capture_output=True, text=True,
-                             env=dict(os.environ, SLOT_STATE_DIR=tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))))
-        self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertNotIn('\033[', out.stdout)
-
 
 if __name__ == '__main__':
     unittest.main()

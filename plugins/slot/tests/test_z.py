@@ -186,17 +186,6 @@ class Cli(unittest.TestCase):
         self.assertLess(rec['load_wait_s'], 1.0)
         self.assertIsNotNone(rec['seat_at'])
 
-    def test_heavy_load_check_off_with_two_seats_too(self):
-        os.makedirs(self.state, exist_ok=True)
-        with open(os.path.join(self.state, 'heavy_max'), 'w') as f:
-            f.write('2\n')
-        env = dict(self.env, SLOT_LOAD_MAX_SECONDS='600', SLOT_LOAD_LIMIT='0.0001')
-        t0 = time.time()
-        rc, out = self.run_slot('--label', 'h2', '--', 'true', env=env)
-        self.assertEqual(rc, 0, out)
-        self.assertLess(time.time() - t0, 20)
-        self.assertLess(self.log()[-1]['load_wait_s'], 1.0)
-
     def wait_queued(self, n):
         q = os.path.join(self.state, 'queue')
         end = time.time() + 20

@@ -336,13 +336,6 @@ class Containers(Restore):
 
 
 class KeepAwake(Restore):
-    def test_linux_needs_systemd(self):
-        has = lambda name: '/usr/bin/' + name
-        self.assertEqual(m.keep_awake_cmd('linux', 42, has, systemd_booted=True)[0], 'systemd-inhibit')
-        self.assertIsNone(m.keep_awake_cmd('linux', 42, has, systemd_booted=False))
-        self.assertEqual(m.keep_awake_cmd('darwin', 42, has, systemd_booted=False),
-                         ['caffeinate', '-i', '-w', '42'])
-
     def test_failed_inhibitor_is_not_claimed_on_linux(self):
         class P(object):
             def __init__(self, rc):

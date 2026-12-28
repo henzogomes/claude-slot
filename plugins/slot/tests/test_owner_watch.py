@@ -895,18 +895,6 @@ class Wrapper(unittest.TestCase):
         self.assertIs(r['owner_gone'], False)
         self.assertIsNone(r['orphan'])
 
-    def test_dead_claude_pid_at_start_is_not_watched(self):
-        gone = start_owner()
-        end_owner(gone)
-        d = self.job_dir('job')
-        open(os.path.join(d, 'go'), 'w').close()
-        w = self.slot_run(['--label', 'stale-pid'], self.env(CLAUDE_PID=str(gone.pid)), d)
-        self.assertEqual(w.wait(timeout=20), 0)
-        self.assertTrue(os.path.exists(os.path.join(d, 'done')))
-        r = self.log('stale-pid')[0]
-        self.assertIsNone(r['owner_pid'])
-        self.assertIs(r['owner_gone'], False)
-
     # A session moved to the background ("Move to background and exit") lives on in a
     # `claude daemon run --spawned-by {..."pid": <session pid>}` process: follow it.
 

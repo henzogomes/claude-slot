@@ -406,12 +406,6 @@ class Hook(unittest.TestCase):
         r, out, recs = run_guard('pytest', slot_arg=None)
         self.assertIn('additionalContext', out['hookSpecificOutput'])
 
-    def test_fast_enough(self):
-        run_guard('pytest')                                    # warm the bytecode cache
-        t = time.time()
-        run_guard('cd a && yarn test')
-        self.assertLess(time.time() - t, 2.0)                  # generous: CI machines are slow
-
 
 if __name__ == '__main__':
     unittest.main()

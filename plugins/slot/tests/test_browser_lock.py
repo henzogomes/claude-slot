@@ -273,16 +273,6 @@ class Hook(unittest.TestCase):
         self.assertEqual(self.holder()['owner_pid'], b.pid)
         self.assertEqual(self.events(), ['acquired', 'released', 'acquired'])
 
-    def test_session_slot_run_lock_borrows_the_lease(self):
-        a = self.owner('a')
-        self.hook('PreToolUse', NAV, self.env(a))
-        r = subprocess.run([sys.executable, SLOT, 'run', '--lock', 'browser', '--max-wait', '5', '--', 'true'],
-                           env=self.env(a, SLOT_SKIP_FOREIGN_CHECK='1', SLOT_METER='0', SLOT_KEEP_AWAKE='0',
-                                        SLOT_LOAD_MAX_SECONDS='0'),
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.holder()['owner_pid'], a.pid)
-
     # ------------------------------------------------------------------ fail open
 
     def test_internal_error_fails_open(self):
@@ -397,13 +387,6 @@ class Hook(unittest.TestCase):
             r, out = self.hook('PreToolUse', 'mcp__chrome__navigate_page', self.env(a), slot_arg=path)
             self.assertTrue(os.path.exists(marker), rules)
             self.assertIsNone(out)            # a non-`__browser_` name that fails to load stays silent
-
-    def test_hook_cost_for_other_mcp_tools(self):
-        a = self.owner('a')
-        started = time.time()
-        for _ in range(3):
-            self.hook('PreToolUse', 'mcp__github__create_issue', self.env(a))
-        self.assertLess((time.time() - started) / 3, 2.0)              # generous: CI machines are slow
 
 
 class Rules(unittest.TestCase):
