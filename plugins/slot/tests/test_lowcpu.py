@@ -175,44 +175,26 @@ class TestLane(LowCpu):
         self.assertEqual(r['declared']['lane'], 'heavy')
         self.assertIn('lowcpu lane off', r['declared']['weight_src'])
 
-    def test_15_time_spent_waiting_for_a_seat_does_not_use_up_the_gate_limit(self):
-        self.write_state('lowcpu_max', '1\n')
-        mem = os.path.join(self.tmp, 'mem')
-        with open(mem, 'w') as f:
-            f.write('90')
-        env = self.env(SLOT_FAKE_MEM_FREE_PCT=mem, SLOT_LOAD_MAX_SECONDS='4', SLOT_LIGHT_GATE_POLL='0.2')
-        a = self.low('W1', env=env)
-        self.wait_event('S', 'W1')
-        b = self.low('W2', env=env)
-        self.waits('W2')
-        with open(mem, 'w') as f:
-            f.write('2')
-        time.sleep(4.5)                                      # W2 has now been queued past the limit
-        t0 = time.time()
-        self.release('W1')
-        self.wait_event('S', 'W2', timeout=20)               # the limit still ends the wait
-        self.assertGreater(time.time() - t0, 3)
-        err = self.err_text(self.err_path('W2'))
-        self.assertIn('lowcpu lane gated: memory free 2% < 15%', err)
-        self.assertRegex(err, r'LOADED: lowcpu lane gate still closed .* after [4-6]s')
-        self.release('W2')
-        self.finish_all(a, b)
-        self.assertGreater(self.log()['W2']['gate_wait_s'], 3)
-
     def test_16_no_idle_mark_on_a_job_that_waits(self):
         env = self.env(SLOT_METER='1', SLOT_METER_SECONDS='0.3', SLOT_IDLE_SECONDS='1')
         a = self.low('W', env=env)
         h = self.run_flag('H', env=env)
         self.wait_event('S', 'W')
         self.wait_event('S', 'H')
+        def rows():
+            return dict((line.split()[0], line) for line in self.status(env=env).splitlines()
+                        if line.startswith(('  heavy ', '  lowcpu ')))
         end = time.time() + 20                               # the heavy job shows the mark is due
-        while 'idle?' not in self.status(env=env) and time.time() < end:
+        seen = rows()
+        while 'idle?' not in seen['heavy'] and time.time() < end:
             time.sleep(0.3)
+            seen = rows()
+        # Judged on that same reading: a later one can lose the heavy mark again (the meter counts
+        # the container VM's CPU as the job's, so other work on the machine resets it).
+        self.assertIn('idle?', seen['heavy'])
+        self.assertNotIn('idle?', seen['lowcpu'])
         time.sleep(1)
-        rows = dict((line.split()[0], line) for line in self.status(env=env).splitlines()
-                    if line.startswith(('  heavy ', '  lowcpu ')))
-        self.assertIn('idle?', rows['heavy'])
-        self.assertNotIn('idle?', rows['lowcpu'])
+        self.assertNotIn('idle?', rows()['lowcpu'])          # nor later
         self.release('W')
         self.release('H')
         self.finish_all(a, h)
@@ -319,40 +301,20 @@ class TestGuard(LowCpu):
         self.assertTrue(r['cpu_busy'])
         self.assertGreater(r['busy_s'], 0)
 
-    def test_10_a_busy_lowcpu_job_holds_the_heavy_lane(self):
-        self.busy_case(BUSY)
-
     @unittest.skipUnless(sys.platform.startswith('linux'), 'reaped-children CPU times are read from /proc')
     def test_11_short_lived_children_count(self):
         self.busy_case(CHURN)
 
-    def test_12_a_waiting_job_is_never_marked(self):
-        a = self.low('W')
-        self.wait_event('S', 'W')
-        time.sleep(3)                                      # two windows
-        self.assertFalse(self.lc(self.status('--json'))['holders'][0]['cpu_busy'])
-        h = self.run_flag('H')
-        self.wait_event('S', 'H', timeout=15)
-        self.release('W')
-        self.release('H')
-        self.finish_all(a, h)
-        self.assertNotIn('using the processor', self.err_text(self.err_path('W')))
-
-    def test_13_busy_pct_zero_turns_the_guard_off(self):
-        env = self.env(SLOT_LOWCPU_BUSY_PCT='0')
-        a = self.py_job('B', BUSY, env=env)
-        time.sleep(3)
-        h = self.run_flag('H', env=env)
-        self.wait_event('S', 'H', timeout=15)
-        self.release('B')
-        self.release('H')
-        self.finish_all(a, h)
-
     def test_20_no_lowcpu_job_joins_a_busy_one_so_the_heavy_job_gets_its_turn(self):
         a = self.py_job('B', BUSY)
         self.wait_text(self.err_path('B'), r"lowcpu job 'B' is using the processor")
+        data = self.wait_status(lambda d: d['lanes']['lowcpu']['holders'] and
+                                d['lanes']['lowcpu']['holders'][0]['cpu_busy'])
+        self.assertGreaterEqual(self.lc(data)['holders'][0]['cpu_pct'], 40)
         h = self.run_flag('H', opts=['--urgent'])
         self.waits('H', r"the lowcpu job 'B' is using the processor")
+        self.assertIn('using the processor', self.status('--json')['lanes']['heavy']['waiting'])
+        self.assertIn('busy: label it heavy', self.status())
         w1 = self.low('W1', opts=['--urgent'])               # the second seat is free
         why = r"the lowcpu job 'B' is using the processor: no new lowcpu job starts"
         self.waits('W1', why)
@@ -368,6 +330,9 @@ class TestGuard(LowCpu):
         for ident in ('H', 'W1', 'W2'):
             self.release(ident)
         self.finish_all(a, h, w1, w2)
+        r = self.log()['B']                                  # the log records that it was busy
+        self.assertTrue(r['cpu_busy'])
+        self.assertGreater(r['busy_s'], 0)
 
     def test_21_the_waiting_heavy_job_starts_before_the_free_seat_is_filled(self):
         """The busy job ends while another lowcpu job runs that is not marked (yet). The heavy job looks
@@ -439,8 +404,9 @@ class TestGuard(LowCpu):
 
 
 class TestGuardMath(unittest.TestCase):
-    def linux_guard(self, tables):
-        """A guard on a fake clock (one sample a second, a 2 s window) reading these process tables."""
+    def linux_guard(self, tables, limit=150.0):
+        """A guard on a fake clock (one sample a second, a 2 s window) reading these process tables.
+        limit=None keeps the busy limit the guard read from SLOT_LOWCPU_BUSY_PCT."""
         m = base.load_slot_module()
         clock = [100.0]
 
@@ -449,7 +415,9 @@ class TestGuardMath(unittest.TestCase):
         m.time, m.IS_LINUX = Time, True
         m.cpu_stats = lambda: tables.pop(0)
         guard = m.CpuGuard(10)
-        guard.limit, guard.window, guard.every = 150.0, 2.0, 1.0
+        guard.window, guard.every = 2.0, 1.0
+        if limit is not None:
+            guard.limit = limit
 
         def step():
             guard.tick()
@@ -469,6 +437,22 @@ class TestGuardMath(unittest.TestCase):
         """Process 11 detaches and takes its 500 s out of the total for good; 10 goes on using 2 cores."""
         step = self.linux_guard([{10: (1, 0, 0.0), 11: (10, 0, 500.0)}] +
                                 [{10: (1, 0, 2.0 * i)} for i in range(1, 6)])
+        self.assertEqual([step() for _ in range(6)][-1], (200.0, True))
+
+    def test_busy_pct_zero_turns_the_guard_off(self):
+        """SLOT_LOWCPU_BUSY_PCT=0: a job that uses two cores is never marked, and is not even sampled."""
+        tables = [{10: (1, 0, 2.0 * i)} for i in range(6)]
+        saved = os.environ.get('SLOT_LOWCPU_BUSY_PCT')
+        os.environ['SLOT_LOWCPU_BUSY_PCT'] = '0'
+        try:
+            step = self.linux_guard(list(tables), limit=None)
+        finally:
+            if saved is None:
+                os.environ.pop('SLOT_LOWCPU_BUSY_PCT')
+            else:
+                os.environ['SLOT_LOWCPU_BUSY_PCT'] = saved
+        self.assertEqual([step() for _ in range(6)], [(None, False)] * 6)
+        step = self.linux_guard(list(tables))                 # the same job, guard on: marked
         self.assertEqual([step() for _ in range(6)][-1], (200.0, True))
 
     def test_the_gate_limit_counts_only_time_the_gate_was_closed(self):

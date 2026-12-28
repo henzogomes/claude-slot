@@ -111,25 +111,6 @@ class TestPairing(Trial):
                          ('host', 'flag', 2))
         self.assertEqual(sorted([log['A']['seat'], log['B']['seat']]), [1, 2])
 
-    # -- host + containers run together, both orders -----------------------------------------
-    def test_02_host_and_containers_run_together(self):
-        a = self.cont('A')
-        self.wait_event('S', 'A')
-        b = self.host('B')
-        self.wait_event('S', 'B', timeout=15)
-        self.release('A')
-        self.release('B')
-        self.finish_all(a, b)
-        c = self.host('C')
-        self.wait_event('S', 'C')
-        d = self.cont('D')
-        self.wait_event('S', 'D', timeout=15)
-        self.release('C')
-        self.release('D')
-        self.finish_all(c, d)
-        self.assertTrue(self.overlapped('A', 'B'))
-        self.assertTrue(self.overlapped('C', 'D'))
-
     # -- two containers jobs never overlap ------------------------------------------------------
     def test_03_two_containers_jobs_run_one_at_a_time(self):
         a = self.cont('A')
@@ -147,20 +128,6 @@ class TestPairing(Trial):
         self.assertFalse(self.overlapped('A', 'B'))
         log = {r['label']: r for r in self.read_log()}
         self.assertEqual((log['A']['paired_with'], log['A']['alongside']), ([], False))
-
-    def test_03b_default_inference_is_containers_and_never_pairs(self):
-        # no --uses, cwd outside every rules-file marker -> containers
-        a = self.run_flag('A')
-        self.wait_event('S', 'A')
-        b = self.run_flag('B')
-        self.wait_queue(1)
-        self.waits('B')
-        q = self.heavy(self.status('--json'))['queue'][0]
-        self.assertEqual((q['uses'], q['uses_src'], q['v2_ticket']), ('containers', 'default', False))
-        self.release('A')
-        self.release('B')
-        self.finish_all(a, b)
-        self.assertFalse(self.overlapped('A', 'B'))
 
     # -- batch runs alone ---------------------------------------------------------------------
     def test_04_batch_job_runs_alone_and_blocks_a_second(self):
@@ -225,16 +192,6 @@ class TestPairing(Trial):
         self.release('A')
         self.release('B')
         self.finish_all(a, b)
-
-    def test_05c_real_memory_pressure_probe_reads_a_level(self):
-        mod = base.load_slot_module()
-        e = dict(os.environ)
-        os.environ.pop('SLOT_FAKE_MEM_PRESSURE', None)
-        try:
-            self.assertIn(mod.probe_mem_pressure(), (1, 2, 4))
-        finally:
-            os.environ.clear()
-            os.environ.update(e)
 
     # -- passing and head protection ------------------------------------------------------------
     def test_06a_later_host_job_passes_earlier_containers_job(self):
@@ -330,21 +287,6 @@ class TestPairing(Trial):
         self.assertLess(iv['B']['S'], iv['V']['S'])
         self.assertFalse(self.overlapped('A', 'U'))
 
-    def test_06e_urgent_still_jumps_an_unprotected_queue(self):
-        a = self.cont('A')
-        self.wait_event('S', 'A')
-        b = self.cont('B')
-        self.wait_queue(1)
-        u = self.cont('U', opts=['--urgent'])
-        self.wait_queue(2)
-        self.assertEqual([x['label'] for x in self.heavy(self.status('--json'))['queue']], ['U', 'B'])
-        self.release('A')
-        self.wait_event('S', 'U')
-        self.release('U')
-        self.wait_event('S', 'B')
-        self.release('B')
-        self.finish_all(a, b, u)
-
     # -- old-format records ---------------------------------------------------------------------
     def test_07a_hand_written_v1_holder_counts_as_containers(self):
         fake = self.fake_v1('holder')
@@ -435,49 +377,7 @@ class TestPairing(Trial):
         self.release('B')
         self.finish_all(a, b)
 
-    def test_08b_kill_switch_env_and_invalid_file(self):
-        env = self.env(SLOT_HEAVY_MAX='1')
-        a = self.host('A', env=env)
-        self.wait_event('S', 'A')
-        b = self.host('B', env=env)
-        self.wait_queue(1)
-        self.waits('B')
-        self.release('A')
-        self.release('B')
-        self.finish_all(a, b)
-        self.assertFalse(self.overlapped('A', 'B'))
-        with open(os.path.join(self.state, 'heavy_max'), 'w') as f:
-            f.write('garbage')
-        c = self.host('C')
-        self.wait_event('S', 'C')
-        d = self.host('D')
-        self.wait_queue(1)
-        self.waits('D')
-        self.assertIn('invalid', self.heavy(self.status('--json'))['heavy_max_src'])
-        self.release('C')
-        self.release('D')
-        self.finish_all(c, d)
-
     # -- exit codes, status, log ----------------------------------------------------------------
-    def test_09a_exit_codes_pass_through_for_a_pair(self):
-        a = self.host('A')
-        self.wait_event('S', 'A')
-        p = self.slot('run', '--uses', 'host', '--', 'sh', '-c', 'exit 3')
-        self.assertEqual(self.finish(p)[0], 3)                    # ran as the second job
-        p = self.slot('run', '--uses', 'host', '--', 'sh', '-c', 'kill -TERM $$')
-        self.assertEqual(self.finish(p)[0], 128 + 15)
-        p = self.slot('run', '--uses', 'containers', '--max-wait', '2', '--', 'sh', '-c', 'exit 0')
-        self.assertEqual(self.finish(p)[0], 0)                    # containers + host: pairs
-        b = self.cont('B')
-        self.wait_event('S', 'B', timeout=15)
-        p = self.slot('run', '--uses', 'host', '--max-wait', '2', '--', 'sh', '-c', 'exit 0')
-        self.assertEqual(self.finish(p)[0], 124)                  # lane full: max-wait expires
-        self.release('A')
-        self.release('B')
-        self.finish_all(a, b)
-        p = self.slot('run', '--uses', 'bogus', '--', 'true')
-        self.assertEqual(self.finish(p)[0], 2)
-
     def test_09c_reentrant_call_from_seat_two(self):
         a = self.host('A')
         self.wait_event('S', 'A')

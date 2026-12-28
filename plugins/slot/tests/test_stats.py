@@ -73,11 +73,20 @@ class Build(unittest.TestCase):
 
     def test_render_and_empty(self):
         m.STATUS_COLOR = False
-        for rows in (self.rows(), []):
+        out = {}
+        for name, rows in (('full', self.rows()), ('empty', [])):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 m.print_stats(m.build_stats(rows, NOW - 86400 * 60), 15)
-            self.assertIn('slot stats', buf.getvalue())
+            out[name] = buf.getvalue()
+        self.assertIn('22 jobs (16 heavy, 6 light)', out['full'])
+        for text in ('WAITING', 'HEAVY WAIT BY HOUR', 'BY SESSION', '[batch-b]', 'BY KIND OF JOB', 'vitest run',
+                     'Shop-API', 'LOOK LIGHT', 'yarn install', 'run time only', 'measured (3 jobs)'):
+            self.assertIn(text, out['full'])
+        self.assertNotIn('\033[', out['full'])
+        self.assertIn('slot stats', out['empty'])
+        self.assertIn('0 jobs', out['empty'])
+        self.assertNotIn('WAITING', out['empty'])            # no tables for nothing
 
     def test_old_dict_and_list_sessions(self):
         """Logs from an older slot hold the session as a record (dict) or a list of them; stats must group
