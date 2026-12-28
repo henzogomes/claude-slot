@@ -412,11 +412,24 @@ class TestGateAndInvariants(Light2):
         self.assertIn('gated=', out)
 
     def test_11_crowd_never_more_than_two_light_and_one_heavy(self):
+        # L0, L1 and H0 keep running until all three have started: both light seats and the heavy
+        # one are in use at once however slowly the wrappers start, and the rest of the crowd queues
+        # behind them. With short jobs only, a slow machine could start each job after the
+        # previous one had ended, and the seats would never fill.
+        held = ('L0', 'L1', 'H0')
         ps = []
         for i in range(8):
-            ps.append(self.run_job('L%d' % i, 0.4 + 0.1 * (i % 3), opts=['--weight', 'light']))
+            if 'L%d' % i in held:
+                ps.append(self.light('L%d' % i))
+            else:
+                ps.append(self.run_job('L%d' % i, 0.4 + 0.1 * (i % 3), opts=['--weight', 'light']))
             if i % 4 == 0:
-                ps.append(self.run_job('H%d' % i, 0.6))
+                h = 'H%d' % i
+                ps.append(self.run_flag(h) if h in held else self.run_job(h, 0.6))
+        for ident in held:
+            self.wait_event('S', ident)
+        for ident in held:
+            self.release(ident)
         for p in ps:
             rc, _, err = self.finish(p, timeout=120)
             self.assertEqual(rc, 0, err)
